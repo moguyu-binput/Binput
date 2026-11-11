@@ -1,6 +1,6 @@
 # 每次 push / PR 编译一遍。
 # 这一个 job 只做"能编译 + 十套探针里两套跑得通", 不产出安装包
-# (打包脚本 tools/make_dist_*.py 要读本机那个发布目录, CI 上没有)。
+# (本机专用的打包脚本没有随源码发布, 构建只需要 dotnet publish)。
 name: build
 
 on:

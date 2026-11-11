@@ -1272,10 +1272,10 @@ try
         var p12 = Layer(12, page: 1);                      // 翻到第二页(还剩三格)
         Check("翻页翻到只剩三格 -> 仍然正中", SetNav.HomeSlot(p12) == 4, Where(p12));
 
-        // 正中那格被置灰(这一档现在用不上): 落到离正中最近那一格, 也不能是左上角
+        // 正中那格被置灰: 灰只代表"按 A 没作用", 光标照样能停上去、还能浮起来
         var pOff = Layer(9, off: 4);
-        Check("正中置灰 -> 退到旁边, 不是左上角",
-              SetNav.HomeSlot(pOff) == 1 && !SetNav.Landable(pOff, 4), Where(pOff));
+        Check("正中置灰 -> 光标仍能停在正中, 不许被拽走",
+              SetNav.HomeSlot(pOff) == 4 && SetNav.Landable(pOff, 4), Where(pOff));
 
         // 回中的那一格必须**真的能停**: 否则随后那次 Clamp 会把它拽回 FirstLandable(0)
         foreach (var (name, p) in new[] { ("首页", p8), ("九格", p9), ("两格", p2),

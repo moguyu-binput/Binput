@@ -1,4 +1,4 @@
-using Binput;
+﻿using Binput;
 
 namespace Uiprobe;
 
@@ -35,6 +35,20 @@ internal sealed class FakeHost : ISettingsHost
 	}
 
 	public KeyShape KeyShape { get; set; }
+	public PadLayout PadLayout { get; set; }
+	string[] _sp = Shuangpin.Empty();
+	public PinyinMode PinyinMode { get; set; } = PinyinMode.T9;
+	public bool SpHas(int key, string item) => Shuangpin.Has(_sp, key, item);
+	public bool SpTaken(int key, string item)
+	{
+		int o = Shuangpin.OwnerOf(_sp, item);
+		return o != 0 && o != key;
+	}
+	public void SpToggle(int key, string item) => Shuangpin.Toggle(_sp, key, item);
+	public int SpCount(int key) => Shuangpin.CountOf(_sp, key);
+	public void SpClear(int key) { if (key >= 1 && key <= 9) _sp[key] = ""; }
+	public void OpenQuick() { }
+
 
 	public string WakeSpec => "";
 

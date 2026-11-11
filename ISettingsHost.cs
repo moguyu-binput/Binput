@@ -65,6 +65,28 @@ public interface ISettingsHost
     /// </summary>
     KeyShape KeyShape { get; set; }
 
+    /// <summary>
+    /// 键盘大布局: 方阵(默认) / 轮盘。轮盘下整个键盘区是内切圆盘,
+    /// 中心一颗圆 + 外圈 8 瓣扇环。落盘在这里做。
+    /// </summary>
+    PadLayout PadLayout { get; set; }
+
+    /// <summary>打法: 九键拼音(T9) / 双拼。落盘在这里做。</summary>
+    PinyinMode PinyinMode { get; set; }
+
+    // ---- 双拼自定义键位 ----
+    // 数据全在 App 里管, 页面只问「这颗键绑没绑 / 别人绑没绑」和「点一下」,
+    // 免得页面拿着数组自己改完忘了落盘。
+    bool SpHas(int key, string item);
+    bool SpTaken(int key, string item);
+    void SpToggle(int key, string item);
+    int SpCount(int key);
+    /// <summary>一键清空某颗键绑的全部声母 / 韵母(自定义深层中心键长按用), 立刻落盘。</summary>
+    void SpClear(int key);
+
+    /// <summary>设置→键盘里的「编辑快捷短语」: 单击直接进窗口F, 两种打法都能用。</summary>
+    void OpenQuick();
+
     // ---- 自定义唤醒键 ----
     //
     // 两边都是**清单里挑一个**, 不给自由组合: 键盘 F1~F12, 手柄 Back / Start / Back+Start。

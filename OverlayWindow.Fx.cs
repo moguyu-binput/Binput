@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -37,7 +37,7 @@ public partial class OverlayWindow
             new DoubleAnimation(to, span) { EasingFunction = ease });
     }
 
-    static (ScaleTransform, RotateTransform) CellTf(Border b)
+    static (ScaleTransform, RotateTransform) CellTf(FrameworkElement b)
     {
         if (b.RenderTransform is TransformGroup tg && tg.Children.Count == 2
             && tg.Children[0] is ScaleTransform s && tg.Children[1] is RotateTransform r)
@@ -80,7 +80,7 @@ public partial class OverlayWindow
     /// 112 的格子放大 1.14 只是探出 16; 352 的一大格放大 1.14 就是 401,
     /// 顶出卡片外头去了(卡片里只有 388)。按大小算, 一大格和一小格看着才是同一个动作。
     /// </summary>
-    void CellPop(Border b, SetPage page, int slot)
+    void CellPop(FrameworkElement b, SetPage page, int slot)
     {
         LiftZ(b, true);
         b.Effect = FxShadow;
@@ -195,7 +195,7 @@ public partial class OverlayWindow
     }
 
     /// <summary>光标走了: 缩回原样、影子撤掉、Z 序落回来。</summary>
-    void CellRest(Border b)
+    void CellRest(FrameworkElement b)
     {
         LiftZ(b, false);
         b.Effect = null;
@@ -216,10 +216,26 @@ public partial class OverlayWindow
     void SetCellDown(LayerHost h, bool down)
     {
         var p = h.Top;
-        if (p == null || h.Boxes.Count == 0) return;
+        if (p == null) return;
         var boxes = h.Boxes;
-        if (p.Sel < 0 || p.Sel >= boxes.Count) return;
-        var (sc, _) = CellTf(boxes[p.Sel]);
+        FrameworkElement target;
+        if (p.Sel < 0 && PadLayout == PadLayout.Wheel && h.Blank != null)
+        {
+            // 摇杆回中落在**中心空白圆**上(Se1 = -1): 按 A 时它也得缩一下再弹回,
+            // 不然光标明明停在中心圆上, 按下去却一点反馈都没有。
+            // 弹回尺寸用 PopOf(p,-1), 和 SyncCellPop 里 CellPop(blank,...,-1)
+            // 浮起来时用的是同一个数, 不会出现"按一下变大一截"。
+            target = h.Blank;
+        }
+        else
+        {
+            if (p.Sel < 0 || p.Sel >= boxes.Count) return;
+            // 轮盘下方块格是收着的, "按下去缩一下"必须落在那一瓣扇环上,
+            // 不然长按确认时看着完全没有下沉反馈。
+            target = PadLayout == PadLayout.Wheel && h.Wheels != null
+                && p.Sel < h.Wheels.Count ? h.Wheels[p.Sel] : boxes[p.Sel];
+        }
+        var (sc, _) = CellTf(target);
         var ease = FxKit.EaseOut();
         // 按下去要跟手(短), 松手回来稍慢一点, 才像"弹回原位"
         var span = FxKit.Ms(down ? FxKit.MsDown : FxKit.MsUp);
@@ -394,15 +410,39 @@ public partial class OverlayWindow
         // 两页), 切了也不露馅 —— 所以只有它一直正常。
         // 横向这一刀才是要紧的: 页面滑出这一块就该整块消失, 不许拖着尾巴飘到框外。
         var box = new Rect(b.X, -CLR_BAND, b.Width, CLR_BAND * 2);
+        bool wheel = PadLayout == PadLayout.Wheel;
         foreach (var x in _clipHosts)
         {
             if (!ReferenceEquals(x.Host, host)) continue;
+            // 轮盘下挂的是**背景自己的几何**(圆盘/胶囊), 与两页各自的尺寸无关,
+            // 第一次挂上就够 —— 别再拿 Bounds 取矩形交集, 那会把圆切回方形。
+            if (wheel) return;
             var old = host.Clip?.Bounds ?? Rect.Empty;
             host.Clip = new RectangleGeometry(old.IsEmpty ? box : Rect.Intersect(old, box));
             return;
         }
         _clipHosts.Add((host, host.Clip));
-        host.Clip = new RectangleGeometry(box);
+        host.Clip = wheel ? WheelSlideClip(host, box) : new RectangleGeometry(box);
+    }
+
+    /// <summary>
+    /// 轮盘下平移的"屏幕框"= **背景那个形状本身**: 九键是正圆, 全键盘撑开后是
+    /// 两端半圆的胶囊。按键滑到弧边就被裁掉, 不会撞在一条方形竖线上消失。
+    /// 正面那摞(Frame / QuickStage)用 WheelShell, 背面设置那摞用 BackDisk。
+    /// </summary>
+    Geometry WheelSlideClip(UIElement host, Rect band)
+    {
+        bool onBack = !ReferenceEquals(host, Frame) && !ReferenceEquals(host, QuickStage);
+        var shell = onBack ? (FrameworkElement)BackDisk : (FrameworkElement)WheelShell;
+        if (shell == null || shell.Visibility != Visibility.Visible
+            || shell.ActualWidth < 16 || shell.ActualHeight < 16)
+            return new RectangleGeometry(band);          // 量不出来就退回老规矩
+        var r = shell.TransformToVisual(host).TransformBounds(
+            new Rect(0, 0, shell.ActualWidth, shell.ActualHeight));
+        // 宽明显大于高 = 胶囊(两端半圆); 否则是正圆。
+        return r.Width > r.Height + 8
+            ? new RectangleGeometry(r, r.Height / 2, r.Height / 2)
+            : new EllipseGeometry(r);
     }
 
     /// <summary>演完(或换回别的动效)把屏幕框撤掉, 还原各容器原本的 Clip。</summary>
@@ -462,6 +502,7 @@ public partial class OverlayWindow
 
     /// <summary>这一场被摘掉糊 / 压暗的照片们, 演完照着这份名单还回去。</summary>
     readonly List<(Image Img, Border Shade)> _flatPhotos = new();
+    readonly List<(FrameworkElement Photo, Geometry Clip)> _flatClips = new();
 
     /// <summary>一张"旧页照片"里那两样东西: 底下那张图 + 压在上面的压暗层。</summary>
     static (Image Img, Border Shade) PhotoParts(FrameworkElement photo)
@@ -483,6 +524,15 @@ public partial class OverlayWindow
     /// <summary>演平移的这一场: 把照片的糊和压暗摘掉(见上面那段)。</summary>
     void SlideFlatOn(FrameworkElement photo)
     {
+        // 【照片自己别再带一个圆】轮盘下 SyncDisk / ClipVeil 会给旧页照片挂圆形
+        // Clip(那是换面时"快照按圆裁"用的)。平移时这张照片要横着滑走,
+        // 自带的圆也跟着滑 -> 屏幕上出现两个错开的圆盘, 而不是"页面在固定的
+        // 圆盘边缘消失"。这一场只认 SlideClipOn 挂在**容器**上那道不动的圆。
+        if (photo != null && photo.Clip != null)
+        {
+            _flatClips.Add((photo, photo.Clip));
+            photo.Clip = null;
+        }
         var (img, shade) = PhotoParts(photo);
         if (img == null && shade == null) return;
         _flatPhotos.Add((img, shade));
@@ -490,9 +540,11 @@ public partial class OverlayWindow
         if (shade != null) shade.Background = null;
     }
 
-    /// <summary>演完把糊和压暗还回去。</summary>
+    /// <summary>演完把糊、压暗、以及照片自带的圆形裁剪都还回去。</summary>
     void SlideFlatOff()
     {
+        foreach (var (p, c) in _flatClips) p.Clip = c;
+        _flatClips.Clear();
         if (_flatPhotos.Count == 0) return;
         foreach (var (img, shade) in _flatPhotos)
         {
@@ -847,7 +899,20 @@ public partial class OverlayWindow
     /// 和 Layer 那边一个规矩, 宁可静态切。
     /// (照片槽 FaceVeil 是 KeyArea 的**兄弟**, 不在这一格里, 用不着先把它藏起来。)
     /// </summary>
-    BitmapSource SnapshotFace() => ShotPage(KeyArea, FaceVeil);
+    BitmapSource SnapshotFace()
+    {
+        // 【拍照时把圆盘背景藏起来】ShotPage 是"拍整张窗口、再裁出 KeyArea 那一块",
+        // 所以哪怕 WheelShell 已经挪出 KeyArea(和它平级), 只要位置重合就照样会
+        // 被拍进旧页照片 —— 平移时就会出现两个错开的圆盘。这一瞬把它收起来,
+        // 照片里只剩按键, 底下那颗静止的真圆盘从透明区透出来, 才是"背景不动"。
+        var was = WheelShell?.Visibility;
+        if (WheelShell != null) WheelShell.Visibility = Visibility.Collapsed;
+        try { return ShotPage(KeyArea, FaceVeil); }
+        finally
+        {
+            if (WheelShell != null && was != null) WheelShell.Visibility = was.Value;
+        }
+    }
 
     /// <summary>
     /// 把"页面那一块"原样拍成照片 —— 换面 / 翻页 / 进层那一瞬的旧面孔都出自这里。
@@ -1058,7 +1123,7 @@ public partial class OverlayWindow
     /// 三处互斥, 所以顺序无所谓; 万一同时成立(不该发生)也只亮同一对小牌。
     /// 每帧问一次, 于是"翻到最后一页还有没有下一页"这种事不用记状态。
     /// </summary>
-    Border _fxCur;
+    FrameworkElement _fxCur;   // 轮盘下是 WheelKey(扇环键), 方阵下是方块键
     string _fxId = "";
     /// <summary>_fxCur 这颗键当前是不是正被按着。按下/松开之间不能重跑弹起动画(见 FxSet)。</summary>
     bool _fxPressed;
@@ -1110,7 +1175,7 @@ public partial class OverlayWindow
     /// <para><paramref name="down"/> 是这颗键正被按住(手柄某个键按着)。id 和 down
     /// 都没变才跳过 —— 按下/松开要能单独触发, 否则"按住不动"这段时间什么反馈都没有。</para>
     /// </summary>
-    void FxSet(string id, Border b, double scale = FxKit.ScalePop, bool down = false)
+    void FxSet(string id, FrameworkElement b, double scale = FxKit.ScalePop, bool down = false)
     {
         bool sameId = id == _fxId;
         if (sameId && down == _fxPressed) return;
@@ -1133,7 +1198,7 @@ public partial class OverlayWindow
     /// 松开弹回"浮起来"的那个尺寸。按住期间只有开头这一次动画, 之后一直停在缩小态,
     /// 松手才回去 —— 和真键盘按下去的手感一样。
     /// </summary>
-    void FxDown(Border b, bool down, double scale)
+    void FxDown(FrameworkElement b, bool down, double scale)
     {
         if (b.RenderTransform is not TransformGroup tg
             || tg.Children[0] is not ScaleTransform sc) return;
@@ -1154,7 +1219,7 @@ public partial class OverlayWindow
     /// 用关键帧而不是 Completed 里接第二段: 关键帧自己会停在该停的地方, 不用看动画
     /// 的完成通知(那个通知在窗口忙着的时候可能不来, 一不来键就永远卡在大一号上)。
     /// </summary>
-    void FxPop(Border b, double scale)
+    void FxPop(FrameworkElement b, double scale)
     {
         b.RenderTransformOrigin = new Point(0.5, 0.5);
         if (b.RenderTransform is not TransformGroup tg
@@ -1195,7 +1260,7 @@ public partial class OverlayWindow
     }
 
     /// <summary>把浮着的那颗放回去: 缩回原样、撤掉影子、Z 序还原。</summary>
-    void FxRest(Border b)
+    void FxRest(FrameworkElement b)
     {
         LiftZ(b, false);
         b.Effect = null;

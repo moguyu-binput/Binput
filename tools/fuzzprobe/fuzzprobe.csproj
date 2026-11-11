@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -12,6 +12,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Stubs.cs" />
     <Compile Include="..\..\InputCore.cs" />
+    <Compile Include="..\..\Shuangpin.cs" />
     <Compile Include="..\..\T9Engine.cs" />
     <Compile Include="..\..\GamepadInput.cs" />
     <Compile Include="..\..\Keyboard26.cs" />
@@ -27,6 +28,7 @@
     <Compile Include="..\..\Win32.cs" />
     <Compile Include="..\..\FxStyle.cs" />
     <Compile Include="..\..\KeyShape.cs" />
+    <Compile Include="..\..\PadLayout.cs" />
     <Compile Include="..\..\ISettingsHost.cs" />
   </ItemGroup>
   <ItemGroup>

@@ -129,7 +129,8 @@ Config.cs            存档（%LOCALAPPDATA%\Binput\Binput.save，DPAPI 加密�
 GamepadInput.cs      XInput 读数
 TextOutput.cs        SendInput 唯一的出口
 SkinBg / SkinTex     贴纸风皮肤那套三段式贴图
-tools/               十套自测探针 + 打包脚本
+tools/               十套自测探针 + 少量通用工具
+                     (打包/发布脚本是本机专用的, 没随源码发布; 构建只要 dotnet publish)
 dict.txt             拼音表（只用来判断"这串拼音像不像人话"，里面一个汉字都没有）
 skin/                贴纸风那套皮肤的贴图
 版本说明.md           从 1.0 到现在的完整更新记录（中文）

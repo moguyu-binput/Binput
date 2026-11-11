@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -2740,6 +2740,794 @@ internal static class Program
 			}
 			application.Shutdown();
 			return 0;
+		}
+		// 只截一张轮盘图, 肉眼确认形状(比写十条断言快, 也不会量错对象)
+		if (argv.Length != 0 && argv[0] == "wheelshot")
+		{
+			_w = new OverlayWindow
+			{
+				Host = new FakeHost { Which = FxStyle.Plain },
+				LayoutOf = () => Layout.CN9
+			};
+			_w.Show();
+			Pump(300);
+			_w.PadLayout = PadLayout.Wheel;
+			Call("Settle", true);
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+			Pump(400);
+			var g9 = (FrameworkElement)typeof(OverlayWindow).GetField("Grid9", BF).GetValue(_w);
+			var wks = (WheelKey[])typeof(OverlayWindow).GetField("_wheelKey", BF).GetValue(_w);
+			var k9s = (Border[])typeof(OverlayWindow).GetField("_key9", BF).GetValue(_w);
+			var shell = (FrameworkElement)typeof(OverlayWindow).GetField("WheelShell", BF).GetValue(_w);
+			Console.WriteLine($"  诊断: g9={g9.ActualWidth:0}x{g9.ActualHeight:0} wk1={wks[1].Visibility} "
+				+ $"b1={k9s[1].Visibility} data={(wks[1].ShapeData == null ? "null" : wks[1].ShapeData.GetType().Name)} "
+				+ $"fill={(wks[1].ShapeFill == null ? "null" : "有")} "
+				+ $"shell={shell.Visibility} {shell.ActualWidth:0}x{shell.ActualHeight:0}");
+			Shot(g9, "wheel_grid9");
+			Shot(_w, "wheel_full");
+			// 上下都摆满内容(预览框 / 候选行 / 拼音行 / 状态提示), 专门看贴边间距。
+			// 直接给行高 + 内容, 不走 core 的"有字才出现"逻辑 —— 这里只量位置。
+			try
+			{
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+				var f = typeof(OverlayWindow);
+				((RowDefinition)f.GetField("RowNote", BF).GetValue(_w)).Height = new GridLength(44);
+				((RowDefinition)f.GetField("RowCand", BF).GetValue(_w)).Height = new GridLength(46);
+				((RowDefinition)f.GetField("RowPinyin", BF).GetValue(_w)).Height = new GridLength(34);
+				var nb = (TextBox)f.GetField("NoteBox", BF).GetValue(_w);
+				nb.Text = "正在打的一段话";
+				var np = (Border)f.GetField("NotePanel", BF).GetValue(_w);
+				np.Opacity = 1;
+				var cr = (Panel)f.GetField("CandRow", BF).GetValue(_w);
+				cr.Children.Clear();
+				for (int q = 0; q < 5; q++)
+					cr.Children.Add(new Border { Background = Brushes.Transparent,
+						BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1),
+						Margin = new Thickness(3),
+						Child = new TextBlock { Text = "候选" + q, Foreground = Brushes.White,
+							HorizontalAlignment = HorizontalAlignment.Center,
+							VerticalAlignment = VerticalAlignment.Center } });
+				var pr = (WrapPanel)f.GetField("PinyinRow", BF).GetValue(_w);
+				pr.Children.Clear();
+				pr.Children.Add(new TextBlock { Text = "ni'hao   wo'men   da'jia",
+					Foreground = Brushes.White, FontSize = 15, Margin = new Thickness(8, 0, 8, 0) });
+				var chip = (Border)f.GetField("SlideHintChip", BF).GetValue(_w);
+				chip.Visibility = Visibility.Visible;
+				((TextBlock)f.GetField("SlideHintText", BF).GetValue(_w)).Text = "滑行";
+				Call("Settle", true);
+				Pump(180);
+				Shot(_w, "wheel_spacing");
+				// 手造的内容会污染后面几张截图(预览框/候选/提示全留在场上), 用完后清干净。
+				nb.Text = "";
+				np.Opacity = 0;
+				cr.Children.Clear();
+				pr.Children.Clear();
+				chip.Visibility = Visibility.Collapsed;
+				((RowDefinition)f.GetField("RowNote", BF).GetValue(_w)).Height = new GridLength(0);
+			}
+			catch (Exception ex) { Console.WriteLine("  诊断间距异常: " + ex.GetType().Name + " " + ex.Message); }
+			_w.Render(new InputCore { Layout = Layout.EN26, Focus = FocusZone.Keyboard, Visible = true });
+			// 实机启动必走 ApplyTheme; 换主题会重刷三块胶囊外壳的笔刷, 竖线可能由此回来。
+			_w.ApplyTheme(0);
+			Call("Settle", true);
+			Pump(300);
+			Shot(_w, "wheel_capsule");
+			foreach (var nm in new[] { "WheelCapMid", "WheelCapL", "WheelCapR" })
+			{
+				var cap = (Border)typeof(OverlayWindow).GetField(nm, BF).GetValue(_w);
+				Console.WriteLine($"  诊断胶囊 {nm}: thick={cap.BorderThickness} "
+					+ $"brush={(cap.BorderBrush == null ? "null" : cap.BorderBrush.ToString())} "
+					+ $"bg={(cap.Background == null ? "null" : cap.Background.ToString())}");
+			}
+			// 动画半程: 只改 ContentW 一个数, 三块外壳应当跟着张到一半
+			_w.ContentW = 360;
+			Call("Settle", true);
+			Pump(120);
+			Shot(_w, "wheel_mid");
+			// 设置页: 轮盘下一页 8 项 + 中心空白圆
+			SetNav.WheelMode = true;
+			object setHost = typeof(OverlayWindow).GetField("_set", BF).GetValue(_w);
+			var pages = (List<SetPage>)setHost.GetType().GetField("Pages", BF).GetValue(setHost);
+			pages.Clear();
+			var pg = new SetPage { Title = "设置", Nine = true, Rows = 3 };
+			pg.Build = () =>
+			{
+				var l = new List<SetCell>();
+				for (int j = 0; j < 9; j++)
+				{
+					int k = j;
+					l.Add(j == 4 ? null : SetNav.Cell("项" + j, on: () => k == 1 || k == 5 || k == 7));
+				}
+				return l;
+			};
+			pg.Cells = pg.Build();
+			pages.Add(pg);
+			Call("ShowPage", setHost, true, -1, 1);
+			Pump(250);
+			var back = (UIElement)typeof(OverlayWindow).GetField("Back", BF).GetValue(_w);
+			var root = (UIElement)typeof(OverlayWindow).GetField("Root", BF).GetValue(_w);
+			back.Visibility = Visibility.Visible;
+			root.Visibility = Visibility.Collapsed;
+			Call("Settle", true);
+			Pump(150);
+			// 压缩顶带/底带后, 背面标题和页码点必须仍落在圆内弧上(不能消失/跑出圆)。
+			var st = (TextBlock)typeof(OverlayWindow).GetField("SetTitle", BF).GetValue(_w);
+			st.Text = "设置"; st.Visibility = Visibility.Visible;
+			var sd = (StackPanel)typeof(OverlayWindow).GetField("SetDotsBar", BF).GetValue(_w);
+			for (int q = 0; q < 3; q++)
+				sd.Children.Add(new Border { Width = 7, Height = 7,
+					CornerRadius = new CornerRadius(4),
+					Margin = new Thickness(3, 0, 3, 0), Background = Brushes.White });
+			Call("Settle", true);
+			Pump(120);
+			var bk = (FrameworkElement)typeof(OverlayWindow).GetField("Back", BF).GetValue(_w);
+			var bd = (FrameworkElement)typeof(OverlayWindow).GetField("BackDisk", BF).GetValue(_w);
+			Console.WriteLine($"  诊断背面chrome: SetTitle={st.Visibility} text={st.Text} "
+				+ $"Row1={((Grid)typeof(OverlayWindow).GetField("BackInner", BF).GetValue(_w)).RowDefinitions[1].Height} "
+				+ $"backVis={bk.Visibility} diskVis={bd.Visibility}");
+			foreach (var nm in new[] { "SetTitle", "SetDotsBar", "BackDisk" })
+			{
+				var el = (FrameworkElement)typeof(OverlayWindow).GetField(nm, BF).GetValue(_w);
+				var r = el.TransformToVisual(_w).TransformBounds(
+					new Rect(0, 0, el.ActualWidth, el.ActualHeight));
+				Console.WriteLine($"    {nm}: x={r.X:0} y={r.Y:0} w={r.Width:0} h={r.Height:0}");
+			}
+			Shot(_w, "wheel_settings");
+			// 模拟在设置页里点「键盘布局」切回方阵: 静态开关先设, 再切窗口
+			SetNav.WheelMode = false;
+			InputCore.WheelSectors = false;
+			_w.PadLayout = PadLayout.Square;
+			Call("Settle", true);
+			Pump(200);
+			Shot(_w, "wheel_to_square");
+			// 标点页三层: 中心「类型」+ 内圈 8 + 外圈 16(径向线劈半)
+			SetNav.WheelMode = true;
+			InputCore.WheelSectors = true;
+			_w.PadLayout = PadLayout.Wheel;
+			back.Visibility = Visibility.Collapsed;
+			root.Visibility = Visibility.Visible;
+			_w.ContentW = 360;
+			_w.Render(new InputCore
+			{
+				Layout = Layout.CN9, Focus = FocusZone.CandGrid, Visible = true,
+				Punct = true, GridIdx = 12
+			});
+			// 用户实机启动时必走 ApplyTheme -> ApplyCore; 以前就是它把 CandPanel
+			// 刷回一块方形 PanelBg, 于是标点页圆盘上又盖一层方板。显式跑一次复现。
+			_w.ApplyTheme(0);
+			Call("Settle", true);
+			Pump(200);
+			var cand = (Border)typeof(OverlayWindow).GetField("CandPanel", BF).GetValue(_w);
+			Console.WriteLine($"  诊断方板: candBg={(cand.Background == null ? "null" : cand.Background.ToString())} "
+				+ $"thick={cand.BorderThickness.Left} radius={cand.CornerRadius.TopLeft}");
+			Shot(_w, "wheel_punct");
+			{
+				var gf = typeof(OverlayWindow);
+				var psE = (FrameworkElement)gf.GetField("PageSides", BF).GetValue(_w);
+				var plE = (FrameworkElement)gf.GetField("PagePlateL", BF).GetValue(_w);
+				var shE = (FrameworkElement)gf.GetField("WheelShell", BF).GetValue(_w);
+				var prR = plE.TransformToVisual(_w).TransformBounds(new Rect(0, 0, plE.ActualWidth, plE.ActualHeight));
+				var shR = shE.TransformToVisual(_w).TransformBounds(new Rect(0, 0, shE.ActualWidth, shE.ActualHeight));
+				Console.WriteLine($"  诊断圆牌: sides={psE.ActualWidth:0} plate={plE.Visibility} "
+					+ $"圆牌右缘={prR.Right:0} 圆盘左缘={shR.Left:0} 间距={shR.Left - prR.Right:0}(目标 ~22)");
+			}
+			// 全部拼音候选在圆内铺开: 底下九键(方块键 + 扇环)必须整层收掉, 只留候选。
+			var pyCore = new InputCore
+			{
+				Layout = Layout.CN9, Focus = FocusZone.CandGrid, Visible = true,
+				GridPinyin = true, GridIdx = 0, PinyinFit = 3,
+				Segs = new List<string[]>
+				{
+					new[] { "ni", "hao" }, new[] { "ni", "men" }, new[] { "wo", "men" },
+					new[] { "da", "jia" }, new[] { "xie", "xie" }, new[] { "zai", "jian" },
+					new[] { "hao", "de" }, new[] { "bu", "cuo" }, new[] { "ke", "yi" },
+				},
+			};
+			_w.Render(pyCore);
+			Call("Settle", true);
+			Pump(200);
+			var g9vis = ((FrameworkElement)typeof(OverlayWindow).GetField("Grid9", BF).GetValue(_w)).Visibility;
+			var cpvis = ((FrameworkElement)typeof(OverlayWindow).GetField("CandPanel", BF).GetValue(_w)).Visibility;
+			Console.WriteLine($"  诊断拼音候选: Grid9={g9vis}(要 Collapsed) CandPanel={cpvis}(要 Visible)");
+			Shot(_w, "wheel_pinyin_grid");
+
+			// 手造一个和快捷深层等价的页(789 合成一条长扇环), 不碰 QuickStore 等运行时状态。
+			// 验证的是 Custom 格那条路: vis==null 时底色/描边有没有抄到扇环上。
+			try
+			{
+				var pages2 = (List<SetPage>)setHost.GetType().GetField("Pages", BF).GetValue(setHost);
+				var deep = new SetPage { Title = "快捷", Nine = true, Rows = 2,
+					WheelCenter = 4, WheelLong = 6 };
+				deep.Layout = () => new List<Span>
+				{
+					new Span(0, 0), new Span(0, 1), new Span(0, 2),
+					new Span(1, 0), new Span(1, 1), new Span(1, 2),
+					new Span(2, 0, 1, 3)
+				};
+				deep.Build = () => new List<SetCell>
+				{
+					SetNav.Cell("写入短语"), SetNav.Cell("写入快捷键"), SetNav.Cell("删除"),
+					null, SetNav.Cell("未绑"), null,
+					SetNav.Block(() => new Border
+					{
+						Width = 340, Height = 100, Background = Brushes.Transparent,
+						Child = new TextBlock { Text = "短语内容", FontSize = 15,
+							Foreground = Brushes.White,
+							HorizontalAlignment = HorizontalAlignment.Center,
+							VerticalAlignment = VerticalAlignment.Center },
+					}),
+				};
+				deep.Cells = deep.Build();
+				pages2.Clear(); pages2.Add(deep);
+				back.Visibility = Visibility.Visible;
+				root.Visibility = Visibility.Collapsed;
+				Call("ShowPage", setHost, true, -1, 1);
+				Call("Settle", true);
+				Pump(200);
+				var ws = (List<WheelKey>)setHost.GetType().GetField("Wheels", BF).GetValue(setHost);
+				var lg = ws[ws.Count - 1];
+				Console.WriteLine($"  诊断长条: wheels={ws.Count} fill={(lg.ShapeFill == null ? "null" : "有")} "
+					+ $"stroke={(lg.ShapeStroke == null ? "null" : "有")} "
+					+ $"bounds={lg.ShapeData?.Bounds.Width:0}x{lg.ShapeData?.Bounds.Height:0}");
+				// 摇杆 7 / 8 / 9 (n=6,7,8) 都必须选中同一条长扇环(index 6)
+				Console.WriteLine($"  诊断摇杆: 7->{SetNav.StickSlot(deep, 6)} "
+					+ $"8->{SetNav.StickSlot(deep, 7)} 9->{SetNav.StickSlot(deep, 8)} "
+					+ $"(都要=6), 中心5->{SetNav.StickSlot(deep, 4)}");
+				// 快捷列表页: 中心圆就是数字 5, 九个格一页摆满
+				var lst = new SetPage { Title = "快捷", Nine = true, Rows = 3, WheelKeep9 = true };
+				lst.Build = () => { var z = new List<SetCell>();
+					for (int q = 1; q <= 9; q++) z.Add(SetNav.Cell(q.ToString())); return z; };
+				lst.Cells = lst.Build();
+				Console.WriteLine($"  诊断列表: slots={SetNav.SlotsOf(lst)} pages={SetNav.PagesOf(lst)} "
+					+ $"中心5->{SetNav.StickSlot(lst, 4)} 9->{SetNav.StickSlot(lst, 8)}");
+				Shot(_w, "wheel_long");
+			}
+			catch (Exception ex) { Console.WriteLine("  诊断长条异常: " + ex.GetType().Name + " " + ex.Message); }
+			// 直出版录快捷键: QuickPutNote 不能再被 _preview 拦住 —— 字写进框,
+			// SyncNotePanel 才会把框升起来。反射直接置 _preview=false 模拟直出版。
+			try
+			{
+				var fPrev = typeof(OverlayWindow).GetField("_preview", BF);
+				var oldPrev = (bool)fPrev.GetValue(_w);
+				fPrev.SetValue(_w, false);
+				_w.QuickPutNote("Shift+R");
+				var note = (TextBox)typeof(OverlayWindow).GetField("NoteBox", BF).GetValue(_w);
+				var shown = (bool)typeof(OverlayWindow).GetField("_noteShown", BF).GetValue(_w);
+				Console.WriteLine($"  诊断直出版: 写入={note.Text} 框已升={shown}");
+				fPrev.SetValue(_w, oldPrev);
+			}
+			catch (Exception ex) { Console.WriteLine("  诊断直出版异常: " + ex.GetType().Name + " " + ex.Message); }
+			// ===== 三条新验证: 方阵键盘布局页 9 格 / 中心圆按下动效 / 切布局过渡 =====
+			try
+			{
+				// 上一场景(直出版诊断)在 NoteBox 里留了字, 先清掉免得混进截图。
+				var nb2 = (TextBox)typeof(OverlayWindow).GetField("NoteBox", BF).GetValue(_w);
+				nb2.Text = "";
+				var np2 = (Border)typeof(OverlayWindow).GetField("NotePanel", BF).GetValue(_w);
+				np2.Opacity = 0;
+				// 【静态开关和窗口布局必须一起切】只改 SetNav.WheelMode 会让
+				// SlotsOf 按方阵算 9 格、FillPanel 却还按轮盘画扇环, 混搭出假象。
+				SetNav.WheelMode = false;
+				InputCore.WheelSectors = false;
+				_w.PadLayout = PadLayout.Square;
+				back.Visibility = Visibility.Visible;
+				root.Visibility = Visibility.Collapsed;
+				Pump(260);                       // 等整窗淡入演完, 别截到半透明帧
+				var f2 = typeof(OverlayWindow);
+				object sh = f2.GetField("_set", BF).GetValue(_w);
+				var ht = sh.GetType();
+				var pg2 = (List<SetPage>)ht.GetField("Pages", BF).GetValue(sh);
+				var padPg = (SetPage)Call("PagePadLayout");
+				padPg.Cells = padPg.Build();
+				pg2.Clear(); pg2.Add(padPg);
+				// (a) 方阵下: 9 个槽位 / 1 页 / 9 个格子; 轮盘下: 8 个槽位 / 1 页
+				SetNav.WheelMode = false;
+				padPg.Invalidate();
+				int sqSlots = SetNav.SlotsOf(padPg), sqPages = SetNav.PagesOf(padPg);
+				Call("ShowPage", sh, false, -1, 1);
+				int sqBoxes = ((System.Collections.IList)ht.GetField("Boxes", BF).GetValue(sh)).Count;
+				Call("Settle", true);
+				Pump(220);
+				Shot(_w, "square_padlayout");
+				SetNav.WheelMode = true;
+				padPg.Invalidate();
+				int whSlots = SetNav.SlotsOf(padPg), whPages = SetNav.PagesOf(padPg);
+				Console.WriteLine($"  诊断布局页: 方阵 slots={sqSlots} pages={sqPages} boxes={sqBoxes}(要 9/1/9) "
+					+ $"轮盘 slots={whSlots} pages={whPages}(要 8/1)");
+				// (b) 中心空白圆: 回中 Sel=-1 时按下动效要落在 Blank 的 ScaleTransform 上。
+				// 必须**按轮盘态重搭一次** ShowPage, HomeSlot 才会返回 -1;
+				// 上面那次是方阵态搭的(Sel=5), 直接测会测到别的格子。
+				_w.PadLayout = PadLayout.Wheel;
+				Call("ShowPage", sh, false, -1, 1);
+				Call("Settle", true);
+				Pump(220);
+				var blank = (FrameworkElement)ht.GetField("Blank", BF).GetValue(sh);
+				var topPg = (SetPage)ht.GetProperty("Top", BF)?.GetValue(sh)
+					?? (SetPage)ht.GetField("Top", BF)?.GetValue(sh);
+				Console.WriteLine($"  诊断中心圆: blank={(blank == null ? "null" : "有")} "
+					+ $"Sel={(topPg == null ? -99 : topPg.Sel)} "
+					+ $"tf={(blank?.RenderTransform == null ? "null" : blank.RenderTransform.GetType().Name)}");
+				Call("SetCellDown", sh, true);
+				Pump(120);
+				var tg = blank?.RenderTransform as TransformGroup;
+				var sc = tg != null && tg.Children.Count > 0 ? tg.Children[0] as ScaleTransform : null;
+				Console.WriteLine($"  诊断中心圆按下: ScaleX={(sc == null ? -1 : sc.ScaleX):0.000}(要 ~0.88)");
+				Call("SetCellDown", sh, false);
+				Pump(220);
+				Console.WriteLine($"  诊断中心圆弹回: ScaleX={(sc == null ? -1 : sc.ScaleX):0.000}(要 >0.88)");
+				// (c) 切布局: 旧脸照片盖住 -> 底下同步重建 -> 照片淡出。
+				// 整窗(OverPanel)全程不透明 —— 恒 1 才说明没有"先黑一帧"。
+				var op = (FrameworkElement)typeof(OverlayWindow).GetField("OverPanel", BF).GetValue(_w);
+				var lv = (FrameworkElement)typeof(OverlayWindow).GetField("LayoutVeil", BF).GetValue(_w);
+				var li = (Image)typeof(OverlayWindow).GetField("LayoutVeilImg", BF).GetValue(_w);
+				// 逐帧记录窗口 Left / 宽 / 照片屏幕 x: 找"闪一段再弹回"到底是哪一帧
+				var frames = new List<string>();
+				double pL = double.NaN, pW = double.NaN, pV = double.NaN, pS = double.NaN;
+				EventHandler onFrame = (_, _) =>
+				{
+					double L = _w.Left, W = _w.ActualWidth;
+					double vx = lv.Visibility == Visibility.Visible
+						? lv.TransformToVisual(_w).TransformBounds(new Rect(0, 0, lv.ActualWidth, lv.ActualHeight)).X
+						: -9999;
+					var fr = (FrameworkElement)typeof(OverlayWindow).GetField("Frame", BF).GetValue(_w);
+					var frr = fr.TransformToVisual(_w).TransformBounds(new Rect(0, 0, fr.ActualWidth, fr.ActualHeight));
+					double sc = L + frr.X + frr.Width / 2;      // 内容中心的屏幕坐标
+					if (double.IsNaN(pL) || Math.Abs(L - pL) > 1 || Math.Abs(W - pW) > 1
+						|| Math.Abs(vx - pV) > 1 || Math.Abs(sc - pS) > 1)
+					{
+						frames.Add($"L={L:0} W={W:0} 内容屏幕中心={sc:0} 照片窗内x={vx:0}");
+						pL = L; pW = W; pV = vx; pS = sc;
+					}
+				};
+				CompositionTarget.Rendering += onFrame;
+				// 量「内容中心的屏幕坐标」: 切换完的同步栈里 vs 动画演完后。
+				// 以前 SyncDisk 改窗口宽 726<->1080 后立刻定位, 布局却晚一帧,
+				// 这两个值会差 (1080-726)/2=177px —— 慢放里那一下横闪。
+				Func<double> scrCx = () =>
+				{
+					var fr = (FrameworkElement)typeof(OverlayWindow).GetField("Frame", BF).GetValue(_w);
+					var rr = fr.TransformToVisual(_w).TransformBounds(new Rect(0, 0, fr.ActualWidth, fr.ActualHeight));
+					return _w.Left + rr.X + rr.Width / 2;
+				};
+				// 旧脸照片是**相对窗口居中**的, 窗口宽 726<->1080 一改,
+				// 它的目标 x 就差 177 —— 重排晚一帧就是那一下横闪。
+				Func<double> veilX = () =>
+				{
+					var rr = lv.TransformToVisual(_w).TransformBounds(new Rect(0, 0, lv.ActualWidth, lv.ActualHeight));
+					return _w.Left + rr.X;
+				};
+				_w.PadLayout = PadLayout.Square;
+				double cxImmediate = scrCx(), lImmediate = _w.Left;
+				double vxImmediate = veilX();
+				Shot(_w, "wheel_fade_frame0");      // setter 返回后的第一帧
+				// 截图必须抢在最前面: 存照片 / 逐像素统计会耗掉几十毫秒,
+				// 放到后面再截就抓到动画后半段了(上一版误判成"没盖住")。
+				// 让渲染帧真的跑一次: 同步调用栈里刚从 Collapsed 变 Visible 的元素,
+				// RenderTargetBitmap 第一次 Render 可能还没把它注册进视觉树。
+				// 16ms 下 EaseInOut 几乎没走, 起始帧应当仍是不透明的旧脸。
+				Pump(16);
+				double vxFrame = veilX();
+				Console.WriteLine($"  诊断照片横跳: 即时={vxImmediate:0} 首帧={vxFrame:0} "
+					+ $"跳={Math.Abs(vxImmediate - vxFrame):0}(要 0)");
+				Shot(_w, "wheel_fade_start");       // 起始帧: 应当是旧脸, 不是黑屏/新脸
+				bool snapOn = li.Source != null;
+				bool veilOn = lv.Visibility == Visibility.Visible;
+				double v0 = lv.Opacity, ov0 = op.Opacity;
+				var snapBs = li.Source as BitmapSource;
+				var vr = lv.TransformToVisual(_w).TransformBounds(
+					new Rect(0, 0, lv.ActualWidth, lv.ActualHeight));
+				Console.WriteLine($"  诊断溶接几何: veil={lv.ActualWidth:0}x{lv.ActualHeight:0} "
+					+ $"设定={lv.Width:0}x{lv.Height:0} @({vr.X:0},{vr.Y:0}) isVis={lv.IsVisible} "
+					+ $"snap={(snapBs == null ? "null" : snapBs.PixelWidth + "x" + snapBs.PixelHeight)} "
+					+ $"z={Panel.GetZIndex(lv)} overOpacity={op.Opacity:0.00}");
+				if (snapBs != null)
+				{
+					var enc = new PngBitmapEncoder();
+					enc.Frames.Add(BitmapFrame.Create(snapBs));
+					using (var fs = new FileStream("D:////_diag////wheel_fade_snap.png", FileMode.Create))
+						enc.Save(fs);
+				}
+				Pump(95);
+				Shot(_w, "wheel_fade_mid");         // 中间帧: 旧脸与新脸溶接
+				Pump(280);
+				bool veilOff = lv.Visibility != Visibility.Visible;
+				double ov1 = op.Opacity;
+				double cxAfter = scrCx(), lAfter = _w.Left;
+				Console.WriteLine($"  诊断定位跳变(->方阵): 内容中心 即时={cxImmediate:0} 演完={cxAfter:0} "
+					+ $"跳={Math.Abs(cxImmediate - cxAfter):0}(要 0) "
+					+ $"Left 即时={lImmediate:0} 演完={lAfter:0}");
+				_w.PadLayout = PadLayout.Wheel;
+				double cxRevImmediate = scrCx();
+				Pump(320);
+				double cxRevAfter = scrCx();
+				Console.WriteLine($"  诊断定位跳变(->轮盘): 即时={cxRevImmediate:0} 演完={cxRevAfter:0} "
+					+ $"跳={Math.Abs(cxRevImmediate - cxRevAfter):0}(要 0)");
+				CompositionTarget.Rendering -= onFrame;
+				Console.WriteLine($"  诊断逐帧({frames.Count} 次变化):");
+				foreach (var fx in frames.Take(28)) Console.WriteLine("    " + fx);
+				Console.WriteLine($"  诊断反向切回轮盘: 收起={lv.Visibility != Visibility.Visible} "
+					+ $"新脸={op.Opacity:0.00}(要 1)");
+				Console.WriteLine($"  诊断切布局溶接: 拍照={(snapOn ? "有" : "无")} 盖住={veilOn} "
+					+ $"旧脸起点={v0:0.00} 演完收起={veilOff} "
+					+ $"新脸透明度={ov0:0.00}->{ov1:0.00}(照片同时 1->0, 无黑帧) "
+					+ $"anim={(bool)ht.GetField("Anim", BF).GetValue(sh)}(要 False)");
+				// 单独跑一次 BeginLayoutFade(它只拍照+盖罩, 不改任何布局状态),
+				// 读到的 OverPanel 就应当是 0 —— 证明后面那一串同步重建期间
+				// 新方卡不可能从照片透明区漏出来。
+				Call("BeginLayoutFade");
+				double preRebuild = op.Opacity;
+				Console.WriteLine($"  诊断重建前压暗: OverPanel={preRebuild:0.00}(要 0) "
+					+ $"veil={lv.Visibility} snap={(li.Source == null ? "无" : "有")}");
+				lv.Visibility = Visibility.Collapsed;
+				li.Source = null;
+				op.Opacity = 1;
+			}
+			catch (Exception ex) { Console.WriteLine("  诊断三条异常: " + ex.GetType().Name + " " + ex.Message); }
+			// ===== 本轮 4 条: 背景钉住 / 圆形裁剪 / 方向 / 返回箭头 =====
+			try
+			{
+				// 前面几个场景把窗口留在了背面(设置页), 先翻回正面,
+				// 否则换屏动画发生在看不见的那一面, 截图只剩静止的设置页。
+				_w.Flip(false);
+				Call("ShowSide", false);        // 强制把正面卡片摆回来
+				Pump(320);
+				var gf = typeof(OverlayWindow);
+				var sh2 = (FrameworkElement)gf.GetField("WheelShell", BF).GetValue(_w);
+				var ka2 = (FrameworkElement)gf.GetField("KeyArea", BF).GetValue(_w);
+				var fr2 = (FrameworkElement)gf.GetField("Frame", BF).GetValue(_w);
+				var bb2 = (FrameworkElement)gf.GetField("BackBtn", BF).GetValue(_w);
+				var fh = (FakeHost)gf.GetField("Host", BF).GetValue(_w);
+				Func<FrameworkElement, bool> anim = e =>
+				{
+					if (e.RenderTransform is TransformGroup tg)
+						foreach (var c in tg.Children)
+							if (c is Transform ct && ct.HasAnimatedProperties) return true;
+					return e.RenderTransform is Transform t && t.HasAnimatedProperties;
+				};
+				bool flat = ReferenceEquals(sh2.Parent, fr2) && !((Panel)ka2).Children.Contains(sh2);
+				Console.WriteLine($"  诊断背景层: 圆盘与 KeyArea 平级={flat} 父={((FrameworkElement)sh2.Parent).Name} "
+					+ $"圆盘有动画={anim(sh2)}(要 False)");
+
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+				string bbW = bb2.Visibility.ToString();
+				_w.PadLayout = PadLayout.Square; Pump(320);
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+				string bbS = bb2.Visibility.ToString();
+				_w.PadLayout = PadLayout.Wheel; Pump(320);
+				Console.WriteLine($"  诊断返回箭头: 轮盘={bbW} 方阵={bbS}");
+
+				// 平移: 进标点 -> 圆形裁剪 + dir=+1; 退回 -> dir=-1
+				fh.Which = FxStyle.Slide;
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+				Pump(600);
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.CandGrid,
+					Punct = true, GridIdx = 12, Visible = true });
+				var clip = fr2.Clip;
+				var shellR = sh2.TransformToVisual(fr2).TransformBounds(
+					new Rect(0, 0, sh2.ActualWidth, sh2.ActualHeight));
+				var cb = clip?.Bounds ?? Rect.Empty;
+				Console.WriteLine($"  诊断圆形裁剪几何: clip=({cb.X:0},{cb.Y:0}) {cb.Width:0}x{cb.Height:0} "
+					+ $"shell=({shellR.X:0},{shellR.Y:0}) {shellR.Width:0}x{shellR.Height:0} "
+					+ $"吻合={Math.Abs(cb.X - shellR.X) < 2 && Math.Abs(cb.Width - shellR.Width) < 2}");
+				int dIn = (int)gf.GetField("_screenFxDir", BF).GetValue(_w);
+				Console.WriteLine($"  诊断平移进标点: dir={dIn}(要 1) "
+					+ $"Frame.Clip={(clip == null ? "null" : clip.GetType().Name)}(要 EllipseGeometry) "
+					+ $"圆盘有动画={anim(sh2)}(要 False)");
+				Shot(_w, "wheel_fx_slide_mid");
+				Pump(700);
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+				int dOut = (int)gf.GetField("_screenFxDir", BF).GetValue(_w);
+				Console.WriteLine($"  诊断平移退回: dir={dOut}(要 -1)");
+				Pump(700);
+
+				// 旋转: 只有按键层身上有动画, 圆盘没有
+				fh.Which = FxStyle.Spin;
+				_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.CandGrid,
+					Punct = true, GridIdx = 12, Visible = true });
+				Console.WriteLine($"  诊断旋转: 圆盘有动画={anim(sh2)}(要 False) 按键层有动画={anim(ka2)}(要 True)");
+				Shot(_w, "wheel_fx_spin_mid");
+				Pump(800);
+				fh.Which = FxStyle.Plain;
+			}
+			catch (Exception ex) { Console.WriteLine("  诊断动效异常: " + ex.GetType().Name + " " + ex.Message); }
+			Console.WriteLine("  wheelshot -> D:\\_diag\\wheel_*.png");
+			application.Shutdown();
+			return _fail;
+		}
+		// 2.5.0 设置页: 首页/键盘页顺序、两键/四键摆位、单页不许翻、
+		// 赞助页改成纯点格绘制、键盘页中心圆承载「调整窗口」
+		if (argv.Length != 0 && argv[0] == "pagescheck")
+		{
+			_w = new OverlayWindow
+			{
+				Host = new FakeHost { Which = FxStyle.Plain },
+				LayoutOf = () => Layout.CN9
+			};
+			_w.Show();
+			_w.ApplyTheme(0);
+			Call("Settle", true);
+			Pump(300);
+			var names = new[] { "PageRoot", "PageKey", "PageVer", "PageKeyShape", "PageKey9Num",
+			                    "PageSwap", "PagePadLayout", "PageClearUse", "PageSlide",
+			                    "PageFxStyle", "PageTier", "PageSponsor" };
+			SetPage Fresh(string n) { var p = (SetPage)Call(n); p.Cells = p.Build(); p.Invalidate(); return p; }
+			SetNav.WheelMode = false;
+			var sq = names.ToDictionary(n => n, Fresh);
+			Console.WriteLine("  === 方阵 ===");
+			foreach (var kv in sq)
+				Console.WriteLine($"    {kv.Key}: slots={SetNav.SlotsOf(kv.Value)} pages={SetNav.PagesOf(kv.Value)} cells={kv.Value.Cells.Count}");
+			SetNav.WheelMode = true;
+			var wh = names.ToDictionary(n => n, Fresh);
+			Console.WriteLine("  === 轮盘 ===");
+			foreach (var kv in wh)
+				Console.WriteLine($"    {kv.Key}: slots={SetNav.SlotsOf(kv.Value)} pages={SetNav.PagesOf(kv.Value)} cells={kv.Value.Cells.Count}");
+
+			Check("首页第 2 格改成赞助", sq["PageRoot"].Cells[1].Title == "赞助", "设置首页");
+			Check("键盘页按 1..8 排好(皮肤在末尾)",
+			      string.Join("|", sq["PageKey"].Cells.Select(c => c.Title))
+			      == "九键数字|按键风格|JKL 位置|键盘布局|调整窗口|九键/双拼|编辑快捷短语|皮肤",
+			      string.Join("|", sq["PageKey"].Cells.Select(c => c.Title)));
+			foreach (var n in new[] { "PageVer", "PageKeyShape", "PageKey9Num", "PageSwap", "PagePadLayout", "PageClearUse" })
+			{
+				var t0 = SetNav.TileOf(sq[n], 0); var t1 = SetNav.TileOf(sq[n], 1);
+				Check($"两键页 {n}: 方阵摆 4/6", t0.Row == 1 && t0.Col == 0 && t1.Row == 1 && t1.Col == 2,
+				      $"({t0.Row},{t0.Col}) ({t1.Row},{t1.Col})");
+				Check($"两键页 {n}: 轮盘摆左右", SetNav.CellAt(wh[n], 3) != null && SetNav.CellAt(wh[n], 4) != null,
+				      $"3={SetNav.CellAt(wh[n], 3)?.Title} 4={SetNav.CellAt(wh[n], 4)?.Title}");
+			}
+			Check("滑行页: 轮盘只有一页(不许翻出空白页)", SetNav.PagesOf(wh["PageSlide"]) == 1,
+			      SetNav.PagesOf(wh["PageSlide"]).ToString());
+			Check("滑行页: 轮盘上下左右是 触发/开/关/连发",
+			      SetNav.CellAt(wh["PageSlide"], 1)?.Title == "触发判定"
+			      && SetNav.CellAt(wh["PageSlide"], 3)?.Title == "开"
+			      && SetNav.CellAt(wh["PageSlide"], 4)?.Title == "关"
+			      && SetNav.CellAt(wh["PageSlide"], 6)?.Title == "连发判定", "滑行四键");
+			Check("四键页(动效/收起之后)也只有一页",
+			      SetNav.PagesOf(wh["PageFxStyle"]) == 1 && SetNav.PagesOf(wh["PageTier"]) == 1, "四键页");
+
+			// 【2.5.0】中心圆本来就能放按键: 方阵下「调整窗口」在正中间,
+			// 轮盘下也该落在中心圆(key 5), 而不是被挤到右边扇区去。
+			var keyPage = wh["PageKey"];
+			Check("键盘页轮盘: 9 个位置且只有一页",
+			      SetNav.SlotsOf(keyPage) == 9 && SetNav.PagesOf(keyPage) == 1,
+			      "slots=" + SetNav.SlotsOf(keyPage) + " pages=" + SetNav.PagesOf(keyPage));
+			Check("键盘页轮盘: 中心圆(index 4)是「调整窗口」",
+			      keyPage.WheelCenter == 4 && SetNav.CellAt(keyPage, 4)?.Title == "调整窗口",
+			      "center=" + keyPage.WheelCenter + " cell=" + SetNav.CellAt(keyPage, 4)?.Title);
+			Check("键盘页轮盘: 中心圆映射到 key 5, 其余不撞号",
+			      SetNav.WheelKeyOf(keyPage, 4) == 5
+			      && SetNav.WheelKeyOf(keyPage, 3) == 4 && SetNav.WheelKeyOf(keyPage, 5) == 6
+			      && SetNav.WheelKeyOf(keyPage, 8) == 9, "WheelKeyOf");
+			Check("键盘页轮盘: 回中落在中心圆那颗按键上",
+			      SetNav.HomeSlot(keyPage) == 4, SetNav.HomeSlot(keyPage).ToString());
+			Check("键盘页方阵: 中心圆不参与摆位(仍是 9 格)",
+			      SetNav.SlotsOf(sq["PageKey"]) == 9, SetNav.SlotsOf(sq["PageKey"]).ToString());
+
+			// 赞助页: 真推上设置栈, 让 Custom 里那张内嵌 Resource 真的加载一次
+			Console.WriteLine("  [赞助] 1 准备推页");
+			var setObj2 = typeof(OverlayWindow).GetField("_set", BF).GetValue(_w);
+			SetNav.WheelMode = false;
+			Call("PushPage", setObj2, Fresh("PageSponsor"), false);
+			Console.WriteLine("  [赞助] 2 推页完成");
+			Call("ShowSide", true);
+			Console.WriteLine("  [赞助] 3 翻面完成");
+			_w.Render(new InputCore { Layout = Layout.CN9, Settings = true, Visible = true });
+			Pump(400);
+			Console.WriteLine("  [赞助] 4 Render 完成");
+			Shot(_w, "sponsor_square");
+			Console.WriteLine("  [赞助] 5 方阵截图完成");
+			SetNav.WheelMode = true;
+			_w.PadLayout = PadLayout.Wheel;
+			Call("Settle", true);
+			Console.WriteLine("  [赞助] 6 切轮盘完成");
+			Call("PushPage", setObj2, Fresh("PageSponsor"), false);
+			_w.Render(new InputCore { Layout = Layout.CN9, Settings = true, Visible = true });
+			Pump(400);
+			Shot(_w, "sponsor_wheel");
+			Console.WriteLine("  [赞助] 7 轮盘截图完成");
+			Console.WriteLine("  pagescheck done(赞助页二维码已由内嵌 Resource 加载)");
+			application.Shutdown();
+			return _fail;
+		}
+		// 轮盘「关于」页: 大圆里那一大段文字到底有没有被画出来
+		if (argv.Length != 0 && argv[0] == "aboutshot")
+		{
+			_w = new OverlayWindow
+			{
+				Host = new FakeHost { Which = FxStyle.Plain },
+				LayoutOf = () => Layout.CN9
+			};
+			_w.Show();
+			_w.ApplyTheme(0);
+			Call("Settle", true);
+			_w.PadLayout = PadLayout.Wheel;
+			Call("Settle", true);
+			var gf = typeof(OverlayWindow);
+			var setObj = gf.GetField("_set", BF).GetValue(_w);
+			var pa = (SetPage)Call("PageAbout");
+			// 探针的 FakeHost.About() 只有 7 个字, 真机是一整段说明 —— 换成等长的
+			// 多行文本再验一次, 免得短文本能显示、长文本又被盒子吃掉。
+			pa.Build = () => new List<SetCell> { SetNav.Cell(
+				"柄输 2.5.0 · 预输入版\n" +
+				"词库: rime-essay (LGPL-3.0)\n" +
+				"数据目录: D:\\柄输-发布包\\_test_wheel_v2_x64\\save\n" +
+				"开源协议: GPL-3.0\n" +
+				"键盘: 轮盘 / 双拼 / 滑行输入\n" +
+				"按 A 复制这段说明") };
+			Call("PushPage", setObj, pa, false);
+			Call("ShowSide", true);
+			_w.Render(new InputCore { Layout = Layout.CN9, Settings = true, Visible = true });
+			Pump(400);
+			var wheels = (System.Collections.IList)setObj.GetType().GetField("Wheels", BF).GetValue(setObj);
+			Console.WriteLine($"  诊断关于: wheels={wheels.Count} 标题长度={(pa.Cells[0].Title ?? "").Length} 选中={pa.Sel}");
+			if (wheels.Count > 0)
+			{
+				var wk = wheels[0];
+				var txt = (FrameworkElement)wk.GetType().GetField("_text", BF).GetValue(wk);
+				Console.WriteLine($"  诊断文字盒: {txt.ActualWidth:0}x{txt.ActualHeight:0} vis={txt.Visibility} 子={(txt as Grid)?.Children.Count}");
+				void Walk(DependencyObject d)
+				{
+					if (d is TextBlock tb && tb.Text.Length > 0)
+						Console.WriteLine($"    TB[{tb.Text.Substring(0, Math.Min(18, tb.Text.Length))}] "
+							+ $"{tb.ActualWidth:0}x{tb.ActualHeight:0} vis={tb.Visibility} fs={tb.FontSize} fg={tb.Foreground}");
+					for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
+						Walk(VisualTreeHelper.GetChild(d, i));
+				}
+				Walk(txt);
+			}
+			Shot(_w, "wheel_about");
+			Console.WriteLine("  aboutshot done");
+			application.Shutdown();
+			return _fail;
+		}
+		// 干净窗口单跑动效: 只演一场换屏, 不带前面几十个场景的残留
+		// 干净窗口单跑双拼: 设置页 / 自定义页 / 勾号互斥 / 键面甲
+		if (argv.Length != 0 && argv[0] == "spcheck")
+		{
+			var fh = new FakeHost { Which = FxStyle.Plain };
+			_w = new OverlayWindow { Host = fh, LayoutOf = () => Layout.CN9 };
+			_w.Show();
+			_w.ApplyTheme(0);          // 探针必须显式换主题, 否则 Fg/Sub 笔刷没初始化
+			Call("Settle", true);
+			Pump(400);
+
+			var pk = (SetPage)Call("PageKey"); pk.Cells = pk.Build();
+			Console.WriteLine("  诊断键盘页: " + string.Join(" / ", pk.Cells.Where(x => x != null).Select(x => x.Title)));
+			var jkl = pk.Cells.FirstOrDefault(x => x != null && x.Title == "JKL 位置");
+			fh.PinyinMode = PinyinMode.Shuangpin;
+			Console.WriteLine($"  诊断JKL置灰: 双拼={jkl?.IsOff?.Invoke()}");
+			fh.PinyinMode = PinyinMode.T9;
+			Console.WriteLine($"  诊断JKL置灰: 九键={jkl?.IsOff?.Invoke()}");
+
+			var pm = (SetPage)Call("PagePinyinMode"); pm.Cells = pm.Build();
+			Console.WriteLine("  诊断模式子页: " + string.Join(" / ", pm.Cells.Where(x => x != null).Select(x => x.Title)));
+
+			var pc = (SetPage)Call("PageSpCustom"); pc.Cells = pc.Build();
+			Console.WriteLine($"  诊断自定义首页: cells={pc.Cells.Count} slots={SetNav.SlotsOf(pc)} pages={SetNav.PagesOf(pc)}");
+			var pi = (SetPage)Call("PageSpItem", 2); pi.Cells = pi.Build();
+			Console.WriteLine($"  诊断自定义深层: cells={pi.Cells.Count} slots={SetNav.SlotsOf(pi)} pages={SetNav.PagesOf(pi)}");
+			Console.WriteLine($"  诊断零声母: All[0]={Shuangpin.All[0]} 键面={Shuangpin.ShortOf(Shuangpin.ZERO)} 深层首格={pi.Cells[0].Title}/{pi.Cells[0].Note}");
+			Console.WriteLine($"  诊断中心清除: [{pi.Cells[4].Title}/{pi.Cells[4].Note}] 长按动作={(pi.Cells[4].LongAct != null ? "有" : "无")} 短按动作={(pi.Cells[4].Act == null ? "无" : "有")}");
+			bool everyPage = pi.Cells[4].LongAct != null && pi.Cells[4].Act == null;
+			for (int pg = 1; pg < SetNav.PagesOf(pi); pg++)
+				if (pi.Cells[pg * 9 + 4] == null || pi.Cells[pg * 9 + 4].Title != "长按清除"
+					|| pi.Cells[pg * 9 + 4].LongAct == null) everyPage = false;
+			Check("双拼深层每页中心都有「长按清除」(且只认长按)", everyPage, "双拼深层中心键");
+			SetNav.WheelMode = true;
+			Console.WriteLine($"  诊断轮盘自定义首页: slots={SetNav.SlotsOf(pc)} pages={SetNav.PagesOf(pc)} 中心={SetNav.StickSlot(pc, 4)}(要 4) 回中落点={SetNav.HomeSlot(pc)}(要 4)");
+			Console.WriteLine($"  诊断轮盘双拼深层: slots={SetNav.SlotsOf(pi)} pages={SetNav.PagesOf(pi)} 中心扇区={SetNav.StickSlot(pi, 4)}(要 4) 回中落点={SetNav.HomeSlot(pi)}(要 4)");
+			SetNav.WheelMode = false;
+
+			fh.SpToggle(2, "b");
+			var pi2 = (SetPage)Call("PageSpItem", 2); pi2.Cells = pi2.Build();
+			var pi3 = (SetPage)Call("PageSpItem", 3); pi3.Cells = pi3.Build();
+			var b2 = pi2.Cells.First(x => x.Title == "b");
+			var b3 = pi3.Cells.First(x => x.Title == "b");
+			Console.WriteLine($"  诊断勾号/置灰: 键2勾={b2.IsOn()} 键3灰={b3.IsOff()} 键3有={fh.SpHas(3, "b")}");
+			fh.SpToggle(3, "b");                    // 别的键不许抢
+			Console.WriteLine($"  诊断不许抢: 键3仍无={!fh.SpHas(3, "b")}");
+			fh.SpToggle(2, "b");                    // 再点一下取消
+			Console.WriteLine($"  诊断取消: 键2已解绑={!fh.SpHas(2, "b")}");
+
+			// 甲: 双拼下键面只留数字, 字母组折叠
+			var spb = Shuangpin.Empty();
+			foreach (var x in new[] { "b", "p", "an", "uang" }) Shuangpin.Toggle(spb, 2, x);
+			Shuangpin.Toggle(spb, 3, "a");
+			InputCore.SpOn = true; InputCore.SpBinds = spb;
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true, Digits = "23" });
+			var gf = typeof(OverlayWindow);
+			var num = (TextBlock[])gf.GetField("_key9Num", BF).GetValue(_w);
+			var sub = (TextBlock[])gf.GetField("_key9Sub", BF).GetValue(_w);
+			var sl = (TextBlock[][])gf.GetField("_key9SpLines", BF).GetValue(_w);
+			Console.WriteLine("  诊断键面六行: " + string.Join(" ", Enumerable.Range(0, sl[2].Length).Select(r => "[" + sl[2][r].Text + "]"))
+				+ $" 原两行={((FrameworkElement)num[2].Parent).Visibility} 多行={((FrameworkElement)sl[2][0].Parent).Visibility}");
+			Console.WriteLine($"  诊断排版规格: 方阵={Shuangpin.KeyFaceSpec(false, 2)} 轮盘上瓣={Shuangpin.KeyFaceSpec(true, 2)} 轮盘右瓣={Shuangpin.KeyFaceSpec(true, 6)} 中心圆={Shuangpin.KeyFaceSpec(true, 5)}");
+			_w.UpdateLayout();
+			Pump(120);                 // 让刚 Visible 的多行真正排一次版
+			Shot(_w, "sp_keys");
+			Console.WriteLine($"  诊断两键解析: 23 -> {Shuangpin.SegsOf("23", spb).Count} 条");
+
+			// 项多 / 轮盘: 六行尽量铺满, 且按瓣形收着不越界
+			var spb2 = Shuangpin.Empty();
+			foreach (var x in new[] { "b", "p", "m", "f", "d", "t", "an", "ai", "uang", "iang", "iong", "ü" })
+				Shuangpin.Toggle(spb2, 2, x);
+			foreach (var x in new[] { "a", "o", "e", "i", "u", "ei", "ao", "ou", "en", "in" })
+				Shuangpin.Toggle(spb2, 6, x);
+			InputCore.SpBinds = spb2;
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+			_w.UpdateLayout(); Pump(120);
+			Shot(_w, "sp_keys_many");
+			Console.WriteLine("  诊断项多方阵六行: " + string.Join(" ", Enumerable.Range(0, sl[2].Length).Select(r => "[" + sl[2][r].Text + "]")));
+			_w.PadLayout = PadLayout.Wheel;
+			Call("Settle", true);
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+			Pump(200);
+			Shot(_w, "sp_keys_wheel");
+			Console.WriteLine("  诊断轮盘上瓣(2)/右瓣(6): "
+				+ string.Join(" ", Enumerable.Range(0, sl[2].Length).Select(r => "[" + sl[2][r].Text + "]")) + " / "
+				+ string.Join(" ", Enumerable.Range(0, sl[6].Length).Select(r => "[" + sl[6][r].Text + "]")));
+			InputCore.SpOn = false; InputCore.SpBinds = Shuangpin.Empty();
+
+			// 长按清除: 真调页面给的那一格 LongAct, 不绕过去直接测 Host.SpClear
+			fh.SpToggle(2, "b"); fh.SpToggle(2, "an");
+			int before = fh.SpCount(2);
+			var pcl = (SetPage)Call("PageSpItem", 2); pcl.Cells = pcl.Build();
+			pcl.Cells[4].LongAct?.Invoke();
+			int after = fh.SpCount(2);
+			Console.WriteLine($"  诊断长按清除: 清前={before} 项 清后={after} 项");
+			Check("长按清除真把本键清空了", before == 2 && after == 0, "长按清除");
+
+			// 真实长按计时: 把深层页推上设置栈、光标落中心, 走 TickSpClear 本身
+			var setObj = gf.GetField("_set", BF).GetValue(_w);
+			var stack = (System.Collections.IList)setObj.GetType().GetField("Pages", BF).GetValue(setObj);
+			stack.Clear();
+			var hp = (SetPage)Call("PageSpItem", 2);
+			hp.Cells = hp.Build();
+			hp.Sel = 4;                                   // 回中落点 = 中心那颗清除键
+			stack.Add(hp);
+			fh.SpToggle(2, "b"); fh.SpToggle(2, "an");
+			int n0 = fh.SpCount(2);
+			var coreIdle = new InputCore { Settings = true };
+			var coreHold = new InputCore { Settings = true, HeldMask = GamepadInput.A };
+			Call("TickSpClear", coreIdle);                // 没按 A: 计时归零
+			Call("TickSpClear", coreHold);                // 刚按下: 只记下时间, 不动作
+			int n1 = fh.SpCount(2);
+			gf.GetField("_spClearAt", BF).SetValue(_w, DateTime.Now.AddSeconds(-1)); // 假装按满半秒
+			Call("TickSpClear", coreHold);
+			int n2 = fh.SpCount(2);
+			Call("TickSpClear", coreHold);                // 一直按着: 不许重复清
+			Call("TickSpClear", coreIdle);                // 松手: 复位
+			Console.WriteLine($"  诊断长按计时: 起始={n0} 刚按下={n1} 满半秒={n2}");
+			Check("短按不清 / 满半秒才清 / 一次只清一回", n0 == 2 && n1 == 2 && n2 == 0, "长按计时");
+
+			Console.WriteLine("  spcheck done");
+			application.Shutdown();
+			return _fail;
+		}
+		if (argv.Length != 0 && argv[0] == "wheelfx")
+		{
+			_w = new OverlayWindow
+			{
+				Host = new FakeHost { Which = FxStyle.Slide },
+				LayoutOf = () => Layout.CN9
+			};
+			_w.Show();
+			Pump(400);
+			_w.PadLayout = PadLayout.Wheel;
+			Call("Settle", true);
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.Keyboard, Visible = true });
+			Pump(500);
+			Shot(_w, "wheelfx_before");
+			_w.Render(new InputCore { Layout = Layout.CN9, Focus = FocusZone.CandGrid,
+				Punct = true, GridIdx = 12, Visible = true });
+			Shot(_w, "wheelfx_slide_start");
+			Pump(110);
+			Shot(_w, "wheelfx_slide_mid");
+			Pump(700);
+			Shot(_w, "wheelfx_slide_end");
+			Console.WriteLine("  wheelfx -> D:////_diag////wheelfx_*.png");
+			application.Shutdown();
+			return _fail;
 		}
 		// 单跑新增那一组(改土豪金 / 彩蛋时不用等全套三分钟)
 		if (argv.Length != 0 && argv[0] == "gold")

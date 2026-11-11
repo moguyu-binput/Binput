@@ -1,4 +1,4 @@
-namespace Binput;
+﻿namespace Binput;
 
 // ================= 这一屏是什么 =================
 //
@@ -93,6 +93,11 @@ public static class ScreenId
             if (d == -1) return -1;
             return d > 1 ? -1 : 1;
         }
+        // 【从网格退回 = 一律往回】以前只看 IsRoot(to): 从「更多标点」按 B
+        // 退到的是**九键标点面**(to.Punct9=true), IsRoot 判 false -> 给 +1,
+        // 于是旧页往左滑走(该往右)。只要这一趟是"从网格里出来", 就是退回上层,
+        // 终点长什么样都不影响方向。
+        if (from.Grid && !to.Grid) return -1;
         return IsRoot(to) ? -1 : 1;
     }
 

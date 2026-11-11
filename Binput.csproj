@@ -12,6 +12,11 @@
     <PlatformTarget Condition="'$(RuntimeIdentifier)' == ''">x64</PlatformTarget>
     <AssemblyName>Binput</AssemblyName>
     <RootNamespace>Binput</RootNamespace>
+    <!-- 【2.5.0】正式版本号写进程序集: exe 属性里能看到 2.5.0。
+         ProductVersion 会变成 "2.5.0+<commit>", vercheck 仍按 commit hash 校验。 -->
+    <Version>2.5.0</Version>
+    <FileVersion>2.5.0.0</FileVersion>
+    <AssemblyVersion>2.5.0.0</AssemblyVersion>
     <!-- 同时决定 exe 在资源管理器/任务栏里显示的图标 -->
     <ApplicationIcon>Binput.ico</ApplicationIcon>
   </PropertyGroup>
@@ -20,6 +25,10 @@
        用 tools/make_icon.py 从任意图片生成。 -->
   <ItemGroup>
     <Resource Include="Binput.ico" />
+    <Resource Include="sponsor.png" />
+    <!-- 赞助二维码: **编译进 exe** 的 Resource, 不落地成程序目录里的文件。
+         发布包 / zip 里没有独立 PNG, 删不掉也换不掉; 运行时用
+         Application.GetResourceStream 读流(见 OverlayWindow.Pages.cs)。 -->
   </ItemGroup>
 
   <!-- WPF + WinForms 混用时 System.Drawing 会和 System.Windows.Media 撞名(Brush/Color/Rectangle), -->

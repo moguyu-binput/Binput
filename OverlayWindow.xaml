@@ -1,4 +1,4 @@
-<Window x:Class="Binput.OverlayWindow"
+﻿<Window x:Class="Binput.OverlayWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Binput"
@@ -246,9 +246,12 @@
                 <Grid x:Name="Frame" HorizontalAlignment="Center"
                       Width="{Binding ContentW, RelativeSource={RelativeSource Mode=FindAncestor, AncestorType={x:Type Window}}, Converter={StaticResource FrameWConv}}">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="26"/>
+                        <!-- 轮盘下这两行压到 0(见 SyncChrome): 顶带/底带的文字已经
+                             用位移挪进圆内了, 行还占着 60px 空白就把外面的候选 /
+                             预览框 / 提示框全推得离圆盘老远。 -->
+                        <RowDefinition x:Name="RowHead" Height="26"/>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="34"/>
+                        <RowDefinition x:Name="RowFoot" Height="34"/>
                     </Grid.RowDefinitions>
 
                     <!-- 顶带: 正面空着, 但**占位** —— 九键 / 全键盘 / 设置三面的框
@@ -280,6 +283,27 @@
                          一样的压暗色(VeilBrush), 也就是"设置里钻深层"那一口。
                      渲染次序靠**声明次序**: 它排在 KeyArea 前面, 于是压在内容的下面,
                      新内容淡进来时它从底下透出来, 一边淡一边走。 -->
+                <!-- 轮盘那一档的圆盘底板: 整个方形背景变圆, 就靠这一层。
+                     Uniform 保证它在 640 宽的全键盘区里也是正圆, 不会被拉成椭圆。
+                     方阵那一档它收起来(Collapsed), 一个像素都不画。 -->
+                <!-- 轮盘外壳 = 左半圆 + 中间长方形 + 右半圆。
+                     九键态: 中间宽 0, 两个半圆合成一个完整圆盘;
+                     全键盘态: 两个半圆各往左右平移 320, 中间张出 640 的长方形放 26 键。
+                     三块**只由 ContentW 一个数驱动**(见 SyncCapsule), 所以展开动画
+                     就是这两个半圆分开的过程 —— 没有第二条动画、不会错帧也不会跳。 -->
+                <Grid x:Name="WheelShell" Grid.Row="1" Height="360" Visibility="Collapsed"
+                      Width="{Binding ContentW, RelativeSource={RelativeSource Mode=FindAncestor, AncestorType={x:Type Window}}}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border x:Name="WheelCapMid" Width="0" Height="360"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            BorderThickness="0"/>
+                    <Border x:Name="WheelCapL" Width="180" Height="360"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            CornerRadius="180,0,0,180" BorderThickness="0"/>
+                    <Border x:Name="WheelCapR" Width="180" Height="360"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            CornerRadius="0,180,180,0" BorderThickness="0"/>
+                </Grid>
                 <Grid x:Name="FaceVeil" Grid.Row="1" Visibility="Collapsed"
                       IsHitTestVisible="False"
                       HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -292,7 +316,7 @@
                 </Grid>
                 <Grid x:Name="KeyArea" Grid.Row="1" Height="360"
                       Width="{Binding ContentW, RelativeSource={RelativeSource Mode=FindAncestor, AncestorType={x:Type Window}}}">
-                    <UniformGrid x:Name="Grid9" Rows="3" Columns="3"/>
+                    <local:SlotPanel x:Name="Grid9" Rows="3" Columns="3"/>
                     <Canvas x:Name="StickLayer"/>
                     <!-- ZIndex 必须高于 Grid9 / Grid26: 26 键的按钮是不透明的,
                          轮盘在它们下面会被完全盖住 -->
@@ -313,7 +337,7 @@
                          它们原来占着左右两条竖列, 现在符号格能占满整个键盘区。 -->
                     <Border x:Name="CandPanel" Visibility="Collapsed"
                             Background="Transparent" BorderThickness="0">
-                        <UniformGrid x:Name="GridCand" Margin="8"/>
+                        <local:SlotPanel x:Name="GridCand" Margin="8"/>
                     </Border>
                     <!-- 窗口F(2.1.1): 那一摞层就叠在这里 —— 列表层、长按一格浮出来的
                          深层、再往下那一层数字。**和设置页完全同一套画法**(见 LayerHost):
@@ -376,7 +400,7 @@
                 HorizontalAlignment="Center" VerticalAlignment="Center">
             <!-- 和正面**同一个框**: 外面留白 14/10、顶带 26、底带 34, 一个数字都不能差
                  —— 翻面时窗口才不会长一截短一截。背面这套三行就是框的顶带 / 内容区 / 底带。 -->
-            <Grid Margin="14,10,14,10">
+            <Grid x:Name="BackInner" Margin="14,10,14,10">
                 <Grid.RowDefinitions>
                     <!-- 弹簧: 和正面同一套 —— 翻到背面时, 框也要贴在离屏幕底**同一个
                          距离**上, 不然翻一次面框就上下跳一次。 -->
@@ -385,6 +409,11 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="34"/>
                 </Grid.RowDefinitions>
+                <!-- 轮盘那一档的背面圆盘: 和正面 WheelShell 同样大小、同样底色,
+                     进设置时整张方卡变圆。方阵下收起, 一个像素都不画。 -->
+                <Ellipse x:Name="BackDisk" Stretch="Uniform" Visibility="Collapsed"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                         Panel.ZIndex="0" Grid.RowSpan="4"/>
 
                 <!-- 标题标的是"当前那一层"(设置 / 皮肤 / 键盘...), 由 PaintChrome 现写。
                      它挂在卡片**外面、框的左上角**: 里面那张卡片就是九颗键那么大的 3×3,
@@ -471,7 +500,8 @@
                     Background="#C20E0C16" CornerRadius="8" Padding="7,5,7,5"
                     HorizontalAlignment="Left" VerticalAlignment="Center"
                     Margin="0,0,0,4">
-                <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                <StackPanel Orientation="Vertical" HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
                     <TextBlock x:Name="GridArrowLMark" Text="◀" FontSize="19"
                                Foreground="#9FC7F5" HorizontalAlignment="Center"/>
                     <TextBlock x:Name="GridArrowLLab" Text="LB" FontSize="10"
@@ -483,7 +513,8 @@
                     Background="#C20E0C16" CornerRadius="8" Padding="7,5,7,5"
                     HorizontalAlignment="Right" VerticalAlignment="Center"
                     Margin="0,0,0,4">
-                <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                <StackPanel Orientation="Vertical" HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
                     <TextBlock x:Name="GridArrowRMark" Text="▶" FontSize="19"
                                Foreground="#9FC7F5" HorizontalAlignment="Center"/>
                     <TextBlock x:Name="GridArrowRLab" Text="RB" FontSize="10"
@@ -543,7 +574,21 @@
                            FontSize="17" FontWeight="SemiBold"
                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
+
         </Grid>
     </Grid>
+            <!-- ===== 切大布局(方阵 <-> 轮盘)用的「旧脸照片」 =====
+                 拍一张当前整摞的照片盖在最上层 -> 底下同步重建 -> 照片淡出,
+                 新脸从底下显露。全程**没有黑帧**。
+                 之前那种"整窗瞬间变全黑、再从 0 淡入"本身就会有一帧黑屏,
+                 用户看到的"闪一下"就是它。
+                 和 OverPanel 平级、挂在舞台最外层(不是塞进某个小 Grid), ZIndex 最高,
+                 不吃命中; Width/Height 由 C# 按照片尺寸钉死, 免得窗口宽度
+                 726<->1080 变化时把旧照片拉伸变形。 -->
+            <Grid x:Name="LayoutVeil" Panel.ZIndex="999"
+                  Visibility="Collapsed" IsHitTestVisible="False"
+                  HorizontalAlignment="Center" VerticalAlignment="Bottom">
+                <Image x:Name="LayoutVeilImg" Stretch="Fill"/>
+            </Grid>
     </Grid>
 </Window>

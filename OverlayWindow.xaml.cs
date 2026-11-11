@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -157,7 +157,8 @@ public partial class OverlayWindow : Window, IQuickUI
     /// </summary>
     void SizePreview()
     {
-        if (!_preview) return;
+        // 直出版录快捷键时框里也会有好几行键名, 高度一样要跟着走。
+        // 以前一行 if(!_preview) return 把直出版整个锁在一行高。
         // LineCount 要等排完版才有数, 没排过的时候是 -1。
         int n = NoteBox.LineCount;
         if (n < 1) n = 1;
@@ -248,7 +249,9 @@ public partial class OverlayWindow : Window, IQuickUI
     {
         // evenIfEmpty: 框还收着、可马上就要往里写字了 —— 那就让它**空着先升起来**,
         // 等升到位再把字发进去(见 NoteGate)。平时不这么干: "有字才出现"是硬规矩。
-        bool on = _preview && (NoteBox.Text.Length > 0 || evenIfEmpty);
+        // 录快捷键那一页直出版也要弹框: 以前写死 _preview, 直出版永远进不来。
+        // "有字才出现"仍是硬规矩 —— 直出版平时 NoteBox 是空的, 不会平白多一个框。
+        bool on = NoteBox.Text.Length > 0 || evenIfEmpty;
         if (on == _noteShown) return;
         _noteShown = on;
         _noteAnim = true;
@@ -356,8 +359,10 @@ public partial class OverlayWindow : Window, IQuickUI
     /// </summary>
     public void QuickPutNote(string text)
     {
-        if (!_preview) return;
-        NoteText = text;
+        // 录快捷键那一页直出版也要把键名写进框 —— 以前 if(!_preview) return
+        // 把 QuickSetNote 全挡了, 框里永远是空的, 于是"点按键不弹预览框"。
+        NoteText = text;                 // NoteText setter 会调 SyncNotePanel 把框升起来
+        if (!_preview) return;           // 直出版本来就不抢焦点, 别为了显示框去抢前台
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         Win32.ForceForeground(hwnd);
         NoteBox.Focus();
@@ -632,7 +637,13 @@ public partial class OverlayWindow : Window, IQuickUI
         // 【这里要问 core 现在**真的**是哪个布局】Render 是 Poll 之后才跑的,
         // _layoutNow 那一帧还是旧值, 认它就会定错目标宽度。
         var want = LayoutOf?.Invoke() ?? _layoutNow;
-        TweenWidth(w0, want == Layout.EN26 ? KEY26_BOX_W : KEY9_BOX, null);
+        // 轮盘 + 全键盘时, 展开的终点是 1000(圆盘 360 + 中间长方形 640),
+        // 不能还用 640 —— 否则动画演到一半停下, Render 再把宽度拽到 1000,
+        // 表现就是"卡一下、乱动"。
+        double w1 = want == Layout.EN26
+            ? (PadLayout == PadLayout.Wheel ? KEY9_BOX + KEY26_BOX_W : KEY26_BOX_W)
+            : KEY9_BOX;
+        TweenWidth(w0, w1, null);
     }
 
     /// <summary>这一帧 core 是哪个布局(见 Render)。</summary>
@@ -680,6 +691,8 @@ public partial class OverlayWindow : Window, IQuickUI
         // 也是各起各的时钟, 会错帧, 表现就是键在动画里被挤窄 / 切掉半排(2.1.24 那种)。
         // 现在它是 ContentW 的**回调**: 宽度那一帧变, 缩放同一帧跟着变, 不存在错帧。
         w.SyncGrid26Scale();
+        // 轮盘外壳: 两半圆平移 + 中间长方形张开, 跟宽度同一条曲线(见 SyncCapsule)
+        w.SyncCapsule();
     }
 
     /// <summary>
@@ -690,7 +703,9 @@ public partial class OverlayWindow : Window, IQuickUI
     void SyncGrid26Scale()
     {
         if (Grid26?.RenderTransform is not ScaleTransform st) return;
-        double s = ContentW / KEY26_BOX_W;
+        // 轮盘 + 全键盘: ContentW 撑到 1000 是为了给两头半圆腾地方,
+        // 26 键自己仍按 640 排、不跟着拉宽(否则每个键会被横向拽长 56%)。
+        double s = (PadLayout == PadLayout.Wheel && _wheelEn) ? 1.0 : ContentW / KEY26_BOX_W;
         if (Math.Abs(st.ScaleX - s) > 0.0005) st.ScaleX = s;
     }
 
@@ -751,6 +766,17 @@ public partial class OverlayWindow : Window, IQuickUI
         // 0 = 淡出(进设置), 1 = 淡入(回全键盘)
         if (fadeKeys >= 0)
             KeyFade(KeyLayerOn(), fadeKeys < 0.5 ? 1 : 0, fadeKeys, (int)(FxKit.MsExpand * FxKit.KeyFadePart));
+
+        // 【轮盘: 只演外壳张合, 键等张到位再露脸】
+        // 中间长方形是随 ContentW 一点一点张开的, 26 键却始终是一整块 640 宽 ——
+        // 动画期间让它露着, 就有一截伸到壳外, 看着就是"键乱动"。
+        // 两套键整段都收掉, 演完 EndExpand 放开 _expanding, 下一帧 Render
+        // 自己按目标布局把该露的那套摆回来(见 Render 里 !_expanding 那两行)。
+        if (PadLayout == PadLayout.Wheel && !keepKeys)
+        {
+            Grid9.Visibility = Visibility.Collapsed;
+            Grid26.Visibility = Visibility.Collapsed;
+        }
 
         // 【只动 ContentW 一个数】其余六个由绑定跟着, 26 键的横向缩放由 OnContentW
         // 同一帧跟着 —— 不再有"六条动画各跑一遍、谁慢半拍"的机会。
@@ -932,7 +958,8 @@ public partial class OverlayWindow : Window, IQuickUI
     bool PointerOverCorner()
     {
         var b = CornerBtn;
-        if (b.ActualWidth <= 0) return false;
+        // 轮盘下两颗角落图标都收了, Collapsed 的元素别再拿屏幕坐标去判命中。
+        if (b.Visibility != Visibility.Visible || b.ActualWidth <= 0) return false;
         Win32.GetCursorPos(out var p);
         var a = b.PointToScreen(new Point(0, 0));
         var c = b.PointToScreen(new Point(b.ActualWidth, b.ActualHeight));

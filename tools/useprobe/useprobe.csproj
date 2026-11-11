@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -12,7 +12,9 @@
     <Compile Include="Stubs.cs" />
     <!-- 只测"输入习惯这份文件怎么存、怎么搬"这一层, 不牵界面 -->
     <Compile Include="..\..\FxStyle.cs" />
+    <Compile Include="..\..\Shuangpin.cs" />
     <Compile Include="..\..\KeyShape.cs" />
+    <Compile Include="..\..\PadLayout.cs" />
     <Compile Include="..\..\Config.cs" />
     <Compile Include="..\..\Slide.cs" />
     <Compile Include="..\..\Quick.cs" />

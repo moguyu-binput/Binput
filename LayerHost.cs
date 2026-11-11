@@ -44,11 +44,13 @@ sealed class LayerHost
     /// <summary>现在画出来的那块面板(整个 Stage 里就这么一块)。</summary>
     public Border Panel;
 
-    /// <summary>Panel 里装格子的那个容器。</summary>
-    public Grid Grid;
+    /// <summary>Panel 里装格子的那个容器。方阵是 Grid(3×3), 轮盘是 SlotPanel(极坐标)。</summary>
+    public Panel Grid;
 
     /// <summary>现在这一页那几个格子(画光标 / 按下去缩回去要用)。</summary>
     public List<Border> Boxes = new();
+    /// <summary>轮盘那一档每格对应的原生扇环键(和 Boxes 一一对应)。方阵下为空。</summary>
+    public List<WheelKey> Wheels = new();
 
     /// <summary>
     /// 每格**外面**那层容器, 和 <see cref="Boxes"/> 一一对应(第 i 项就是第 i 格的外层)。
@@ -65,8 +67,11 @@ sealed class LayerHost
     /// <summary>进出页的动画正在演: 这期间一律不接受操作, 免得按出半个状态。</summary>
     public bool Anim;
 
+    /// <summary>轮盘下正中的空白圆(回中落点)。不是设置项, 但也要跟着高亮。</summary>
+    public WheelKey Blank;
+
     /// <summary>现在浮着的那一格(光标所在的)。</summary>
-    public Border Cur;
+    public FrameworkElement Cur;
 
     /// <summary>A 正按着(那一格要缩下去)。</summary>
     public bool Down;
@@ -114,6 +119,8 @@ sealed class LayerHost
         Panel = null;
         Grid = null;
         Boxes = new List<Border>();
+        Wheels = new List<WheelKey>();
+        Blank = null;
         Stage?.Children.Clear();
         Veil = null;
         VeilImg = null;

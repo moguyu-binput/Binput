@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -42,6 +42,11 @@ public partial class OverlayWindow
     /// </summary>
     readonly Grid[] _key9Host = new Grid[10];
 
+    /// <summary>轮盘那一档的九颗**原生扇环键**(见 WheelKey)。方阵下整颗收起。</summary>
+    readonly WheelKey[] _wheelKey = new WheelKey[10];
+    /// <summary>九键上那摞文字(数字 / 字母 / 果冻高光)。切布局时在方块键和扇环键之间搬家。</summary>
+    readonly Grid[] _key9Wrap = new Grid[10];
+
     /// <summary>
     /// "这一层是某颗键 / 某格的外层容器, 抬 Z 序的时候要连它一起抬"。
     /// <para>只抬里面的键是不够的: 它整层还压在邻居的容器下面, 放大了照样被盖住。
@@ -53,6 +58,13 @@ public partial class OverlayWindow
     const string LIFT_HOST = "lift";
     readonly TextBlock[] _key9Num = new TextBlock[10];
     readonly TextBlock[] _key9Sub = new TextBlock[10];
+    /// <summary>
+    /// 双拼键面最多摆几行。方阵给满六行(铺满 112 见方的键), 轮盘按瓣形少给几行,
+    /// 剩下那几行收起来 —— 规格见 Shuangpin.KeyFaceSpec。
+    /// </summary>
+    const int SP_LINES = 6;
+    /// <summary>双拼下九键每颗键的多行绑定内容。方阵轮盘共用。</summary>
+    readonly TextBlock[][] _key9SpLines = new TextBlock[10][];
     /// <summary>九键每颗键上那块"果冻高光"。建键盘时就埋好, 平时透明。</summary>
     readonly Border[] _key9Gloss = new Border[10];
 
@@ -78,6 +90,21 @@ public partial class OverlayWindow
 
     readonly Border[] _grid = new Border[40];
     readonly TextBlock[] _gridText = new TextBlock[40];
+    /// <summary>轮盘下标点页 25 格的原生扇环形状键。方阵下全部收起。</summary>
+    readonly WheelKey[] _gridWheel = new WheelKey[40];
+    /// <summary>标点页现在是不是轮盘摆位(切一次搬一次文字, 不每帧搬)。</summary>
+    bool _gridWheelOn;
+
+    /// <summary>5×5 的第 i 格落在轮盘哪一层、哪个扇区、外圈左半还是右半。</summary>
+    static (int ring, int sec, int half) GridShapeOf(int i)
+    {
+        if (i == 12) return (0, 0, 0);                  // 正中: 类型标签
+        int k = Array.IndexOf(InputCore.WG_Inner, i);
+        if (k >= 0) return (1, k, 0);                   // 内圈 8
+        k = Array.IndexOf(InputCore.WG_Outer, i);
+        if (k >= 0) return (2, k / 2, k % 2);           // 外圈 16
+        return (2, 0, 0);
+    }
     /// <summary>
     /// 网格(标点 5×5 / 拼音整串)每格外面那层容器, 和 <see cref="_key9Host"/> 一个用处:
     /// 格子的 RenderTransform 归"光标浮起 / 按下去", 浮力那层水波挂在这外面。
@@ -136,9 +163,30 @@ public partial class OverlayWindow
                 Background = Grad(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
                                   Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF))
             };
+            // 双拼专用多行: 短项在前、长项在后, 一行挤满再换下一行(见 Shuangpin.KeyLines)。
+            // 平时整摞收起, 只有双拼九键首页才亮 —— 和上面那两行(数字/字母)互斥。
+            var spLines = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+            };
+            // 每行都用主文字色: 副文字色(Sub)在深色底上太淡, 长韵母本来就难认。
+            var lines = new TextBlock[SP_LINES];
+            for (int r = 0; r < SP_LINES; r++)
+            {
+                var t = Text(r == 0 ? 12 : 11, Fg);
+                t.HorizontalAlignment = HorizontalAlignment.Center;
+                t.TextAlignment = TextAlignment.Center;
+                // 行距固定收窄(用户: 之前撑得太宽): 文字块整体居中, 内容多了
+                // 自己往上下左右扩, 不靠把行拉散去占满键面。
+                t.Margin = new Thickness(0, 1, 0, 1);
+                lines[r] = t;
+                spLines.Children.Add(t);
+            }
             var wrap = new Grid();
             wrap.Children.Add(gloss);
             wrap.Children.Add(sp);
+            wrap.Children.Add(spLines);
             b.Child = wrap;
 
             var host = new Grid
@@ -146,11 +194,65 @@ public partial class OverlayWindow
                 RenderTransformOrigin = new Point(0.5, 0.5),
                 Tag = LIFT_HOST,      // FxPop 抬 Z 序时要连它一起抬(见那里)
             };
+            var wk = new WheelKey(i) { Visibility = Visibility.Collapsed };
+            host.Children.Add(wk);
             host.Children.Add(b);
             Grid9.Children.Add(host);
             _key9[i] = b; _key9Num[i] = t1; _key9Sub[i] = t2; _key9Gloss[i] = gloss;
-            _key9Host[i] = host;
+            _key9Host[i] = host; _wheelKey[i] = wk; _key9Wrap[i] = wrap;
+            _key9SpLines[i] = lines;
         }
+        // 圆盘尺寸跟着窗口缩放 / 全键盘撑开一起变 —— 每变一次就重画九瓣。
+        // 不能只靠方块键的 OnKeySize: 轮盘下方块键是收着的, 它不一定收到尺寸通知。
+        Grid9.SizeChanged += (_, _) => { SyncDisk(); RefreshWheel(); };
+    }
+
+    /// <summary>
+    /// 换大布局时把九颗键整个换掉: 轮盘下**方块键整颗收起**, 文字搬到 WheelKey 上;
+    /// 方阵下反过来。不是"给方块键裁个形状", 两种布局用的是两套控件。
+    /// </summary>
+    void ApplyPadLayout()
+    {
+        bool wheel = PadLayout == PadLayout.Wheel;
+        Grid9.Wheel = wheel;
+        for (int i = 1; i <= 9; i++)
+        {
+            var b = _key9[i];
+            var wk = _wheelKey[i];
+            if (b == null || wk == null) continue;
+            if (wheel)
+            {
+                // 果冻高光是一块矩形渐变, 铺在扇环上会露出方角 —— 轮盘下收掉。
+                if (_key9Gloss[i] != null) _key9Gloss[i].Opacity = 0;
+                if (wk.Visibility != Visibility.Visible)
+                {
+                    wk.TakeText(_key9Wrap[i]);
+                    b.Visibility = Visibility.Collapsed;
+                    wk.Visibility = Visibility.Visible;
+                }
+            }
+            else if (wk.Visibility == Visibility.Visible)
+            {
+                var e = wk.GiveText();
+                if (e != null) b.Child = e;
+                wk.Visibility = Visibility.Collapsed;
+                b.Visibility = Visibility.Visible;
+                // 切回方阵时把高光还给主题那一档(ApplyCore 会按皮肤重刷)。
+                if (SkinOn && SkinMode == 1 && SkinTex.Available && _key9Gloss[i] != null)
+                    _key9Gloss[i].Opacity = 1;
+            }
+        }
+        SyncDisk();
+        RefreshWheel();
+    }
+
+    /// <summary>尺寸一变就按当前圆盘重画九瓣(摆位由 SlotPanel 做, 这里只管形状)。</summary>
+    void RefreshWheel()
+    {
+        if (PadLayout != PadLayout.Wheel) return;
+        var g = SlotPanel.GeomOf(Grid9.ActualWidth, Grid9.ActualHeight);
+        if (g.Size <= 0) return;
+        for (int i = 1; i <= 9; i++) _wheelKey[i]?.Apply(g.Size, g);
     }
 
     /// <summary>
@@ -246,8 +348,13 @@ public partial class OverlayWindow
                 Tag = LIFT_HOST,      // FxPop 抬 Z 序时要连它一起抬(见那里)
             };
             host.Children.Add(b);
+            var wk = new WheelKey(0) { Visibility = Visibility.Collapsed };
+            var (ring, sec, half) = GridShapeOf(i);
+            wk.SetGridShape(ring, sec, half);
+            wk.Apply(KEY9_BOX, SlotPanel.GeomOf(KEY9_BOX, KEY9_BOX));
+            host.Children.Add(wk);
             GridCand.Children.Add(host);
-            _grid[i] = b; _gridText[i] = t; _gridHost[i] = host;
+            _grid[i] = b; _gridText[i] = t; _gridHost[i] = host; _gridWheel[i] = wk;
         }
     }
 

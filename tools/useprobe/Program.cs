@@ -83,6 +83,19 @@ try
     Ok("导回来的次数没错", imported.GetValueOrDefault("shoudao") == 17);
     Ok("没写快捷时快捷段是空的", impQuick.Count == 0);
 
+    // 【2.4.20】双拼键位也要跟着"换机器"那份明文一起走
+    var sp = Shuangpin.Empty();
+    Shuangpin.Toggle(sp, 1, "l");
+    Shuangpin.Toggle(sp, 2, "ao");
+    Config.SaveSpBinds(sp);
+    string expSp = Path.Combine(Path.GetTempPath(), "useprobe_export_sp.txt");
+    Ok("导出(含双拼键位)成功", Config.ExportAll(expSp, demo, demoLast, null));
+    Ok("备份里有 [spbinds] 段", File.ReadAllText(expSp).Contains("[spbinds]"));
+    Ok("键位原样读回来", Config.ReadSpBindsFrom(expSp) == Shuangpin.Encode(sp));
+    Config.ImportAll(expSp, out var spUse, out _, out var spQuick);
+    Ok("键位段没污染习惯", spUse.Count == 3);
+    Ok("键位段没被当成快捷", spQuick.Count == 0);
+
     // ---- 5. 合并: 取高值, 不覆盖这台机器上学的 ----
     Console.WriteLine("\n=== 5. 合并: 两边并起来, 不是替换 ===");
     // 【2.1.36】学习和排序的键改成了**带撇的切法**("shou'dao"), 以前存的则是连写

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -192,6 +192,363 @@ public partial class OverlayWindow
         }
     }
     KeyShape _keyShape = KeyShape.Square;
+
+    /// <summary>
+    /// 键盘的**大布局**: 方阵(默认) / 轮盘。赋值即整套切换(见 ApplyPadLayout)。
+    /// <para>和 KeyShape 正交: KeyShape 只管圆角, 这个管的是"整个键盘区是方的还是圆的"。</para>
+    /// </summary>
+    public PadLayout PadLayout
+    {
+        get => _padLayout;
+        set
+        {
+            if (_padLayout == value) return;
+            // 【先拍旧脸】RenderTargetBitmap.Render 会强制渲染"此刻"这棵树,
+            // 所以拍照必须赶在改任何状态之前 —— 拍到的才是用户眼前那一屏。
+            BeginLayoutFade();
+            _padLayout = value;
+            ApplyPadLayout();
+            // 【设置页 / 窗口F 必须整个重搭】FillPanel 只清格子、不换容器:
+            // 不重跑 ShowPage 的话, h.Grid 还留着上一种布局的 SlotPanel / Grid,
+            // 九颗键会被全铺在一起 —— 就是"切回方阵时文字和 UI 乱成一锅粥"。
+            // ShowPage 会 DropPanel → MakePanel 按新布局造容器, 并留在当前那一页。
+            RebuildLayers();
+            Settle();
+            // 【旧脸溶接成新脸】上面那一串全是同步的(静态开关已按新布局设好,
+            // 紧跟还有 RefreshSettings, 延后会用旧容器画新槽位), 不该改。
+            // 现在重建是在那张不透明照片**底下**发生的, 用户一眼都没看见;
+            // 这一句只让照片淡出, 新界面自然从底下透出来 —— 没有黑帧、没有硬切。
+            EndLayoutFade();
+        }
+    }
+
+    /// <summary>
+    /// 切大布局之前, 把用户眼前这一整摞拍成照片盖在最上层。
+    /// <para>拍不到(还没排版 / 窗口没载入)就**宁可不演** —— 千万别退回
+    /// "整窗先变全黑再淡入", 那一帧黑屏正是"闪一下"的元凶。</para>
+    /// </summary>
+    void BeginLayoutFade()
+    {
+        if (LayoutVeil == null || LayoutVeilImg == null || OverPanel == null) return;
+        // 上一场没演完就先收干净: 取消动画、松掉旧位图, 免得照片里套照片。
+        // OverPanel 也要复位成 1 —— 拍照前旧脸必须完整(上一场它正淡到一半)。
+        OverPanel.BeginAnimation(OpacityProperty, null);
+        OverPanel.Opacity = 1;
+        LayoutVeil.BeginAnimation(OpacityProperty, null);
+        LayoutVeilImg.Source = null;
+        LayoutVeil.Visibility = Visibility.Collapsed;
+        LayoutVeil.Opacity = 1;
+        if (!IsLoaded) return;                       // 启动时灌设置: 不演
+        var snap = ShotPage(OverPanel, LayoutVeil);  // 会临时收起 veil 再拍整窗裁剪
+        if (snap == null) return;
+        // 【别把 CroppedBitmap 直接挂上去】ShotPage 返回的是从整窗位图上裁下来的
+        // CroppedBitmap; 实测把它直接当 Image.Source 时, RenderTargetBitmap 的
+        // 软件渲染路径会整层不画(遮罩 Visible/W/H/Source 全对, 截图里却什么都没有)。
+        // 项目里 FaceVeil 拍照时总被临时收起, 从来没暴露过这条。先摊平到一张
+        // 独立 RenderTargetBitmap, 真实屏幕和离屏渲染两条路都能画。
+        var flat = new RenderTargetBitmap(
+            snap.PixelWidth, snap.PixelHeight, 96, 96, PixelFormats.Pbgra32);
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+            dc.DrawImage(snap, new Rect(0, 0, snap.PixelWidth, snap.PixelHeight));
+        flat.Render(dv);
+        if (flat.CanFreeze) flat.Freeze();
+        // 尺寸钉死在照片本身: 窗口宽 726<->1080 时 OverPanel 会跟着变,
+        // 用 Stretch 会把旧脸拉扁/拉宽, 溶接就变成"晃一下"了。
+        LayoutVeil.Width = flat.PixelWidth;
+        LayoutVeil.Height = flat.PixelHeight;
+        LayoutVeilImg.Source = flat;
+        LayoutVeil.Opacity = 1;
+        // 【先别露脸, 等宽度定下来】照片是相对窗口居中的, 而窗口宽要等后面
+        // SyncDisk 才从 726 改到 1080(或反过来)。现在就 Visible 的话, 第一次
+        // 排版按**旧宽度**把它摆在 x=168; 宽度一改又要重排到 x=345, 差 177px
+        // —— 用户慢放看到的"方阵往左闪一下 / 轮盘往右闪一下再弹回"就是这两帧。
+        // 留到 EndLayoutFade(Settle 之后、宽度已定) 再显示, 一次就摆对。
+        LayoutVeil.Visibility = Visibility.Collapsed;
+        // 【必须在改任何状态之前把整摞压到 0】后面 ApplyPadLayout -> SyncDisk
+        // 会把 Root / Back 从"透明"刷成不透明方卡, 还会改窗口宽度并移动窗口;
+        // 只要那一串同步代码里 OverPanel 还是 1, 新方卡就会从照片的透明区
+        // 透出来一帧 —— 正是用户说的"渐显能看到, 但还是闪一下方阵背景"。
+        // 现在照片是唯一可见内容, 重建全程在两层遮掩下发生。
+        OverPanel.BeginAnimation(OpacityProperty, null);
+        OverPanel.Opacity = 0;
+    }
+
+    /// <summary>重建做完后让旧脸淡出, 新脸从底下显露。全程不锁操作。</summary>
+    void EndLayoutFade()
+    {
+        if (LayoutVeil == null || LayoutVeilImg.Source == null) return;
+        // Settle 已经跑完: 窗口宽 726<->1080 定下来了, PositionBottomCenter
+        // 也算好了 Left。这时候才让旧脸露面, 并按新宽度**立刻**排版一次,
+        // 保证第一个呈现帧就已经在最终位置, 不留"先旧后新"的两帧横闪。
+        LayoutVeil.Visibility = Visibility.Visible;
+        LayoutVeil.Opacity = 1;
+        UpdateLayout();
+        var snap = LayoutVeilImg.Source;             // 认住这一场是哪张照片
+        // 【真正的交叉叠化, 两条曲线同步】只让旧脸淡出是不够的: 照片里圆盘外
+        // 那一片是**透明**的, 底下刚重建出来的方卡会从透明区直接透出来 ——
+        // 用户看到的就是"方板一闪 / 两版字叠在一起"。
+        // 所以旧脸 1->0 的同时, 整摞新脸 0->1: t=0 纯旧脸(透明区透桌面,
+        // 跟切换前一致), 中段两层叠化, t=1 纯新脸。全程没有黑帧也没有硬切。
+        // 遮罩挂在 FlipHost 上、和 OverPanel **平级**, 才不会被新脸的淡入带着一起淡。
+        var span = FxKit.Ms(230);
+        var ease = FxKit.EaseSlide();       // Cubic EaseInOut: 两头慢, 别用起步猛的 EaseOut
+        // 0 已经在 BeginLayoutFade 里设好了, 这里只负责从 0 升回 1。
+        var rise = new DoubleAnimation(0, 1, span) { EasingFunction = ease };
+        OverPanel.BeginAnimation(OpacityProperty, rise);
+
+        var fade = new DoubleAnimation(1, 0, span) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            // 中途又切了一次的话, 旧回调不能把新一场的照片收掉。
+            if (!ReferenceEquals(LayoutVeilImg.Source, snap)) return;
+            OverPanel.Opacity = 1;          // 先补本地值, 再取消动画(否则回落到 0)
+            OverPanel.BeginAnimation(OpacityProperty, null);
+            OverPanel.Opacity = 1;
+            LayoutVeil.BeginAnimation(OpacityProperty, null);
+            LayoutVeil.Opacity = 1;
+            LayoutVeil.Visibility = Visibility.Collapsed;
+            LayoutVeilImg.Source = null;
+        };
+        LayoutVeil.BeginAnimation(OpacityProperty, fade);
+    }
+
+    PadLayout _padLayout = PadLayout.Square;
+
+    /// <summary>
+    /// 圆盘底板: 轮盘那一档才露出来, 方阵下收起。换皮肤时跟着换底色,
+    /// 免得留着上一个主题的深色(ApplyCore 会再刷一次)。
+    /// </summary>
+    void SyncDisk()
+    {
+        if (WheelShell == null) return;
+        bool wheel = PadLayout == PadLayout.Wheel;
+        // 【整个方形背景变圆, 靠的是这一句】正面那张卡片的方形底板 / 方描边
+        // 在轮盘下收掉, 轮盘外壳(WheelShell)就成了唯一可见的背景 —— 不再是
+        // "方板里塞一个圆"。背面(设置页)这版先不动, 它有自己的一套页面。
+        if (Root != null)
+        {
+            Root.Background = wheel ? Brushes.Transparent : PanelBg;
+            Root.BorderBrush = wheel ? Brushes.Transparent : DimEdge;
+        }
+        // 双保险: 万一还有别处给符号面板刷过底板/方边, 这里一律抹平。
+        // 方阵下 CandPanel 也是透明的(上面 ApplyCore 已不再刷它)。
+        if (CandPanel != null)
+        {
+            CandPanel.Background = Brushes.Transparent;
+            CandPanel.BorderBrush = Brushes.Transparent;
+            CandPanel.BorderThickness = new Thickness(0);
+            CandPanel.CornerRadius = new CornerRadius(0);
+        }
+        // 换面那张"旧页照片"是矩形的, 不裁成圆就会在进 / 出设置 / 标点页时
+        // 闪一下方形背景 —— 和背面圆盘同一个圆, 居中裁。
+        if (FaceVeil != null)
+        {
+            if (wheel)
+            {
+                double fw = FaceVeil.ActualWidth > 1 ? FaceVeil.ActualWidth : KEY9_BOX;
+                double fh = FaceVeil.ActualHeight > 1 ? FaceVeil.ActualHeight : KEY9_BOX;
+                double fd = Math.Min(fw, fh);
+                FaceVeil.Clip = fw > fh + 8
+                    ? new RectangleGeometry(new Rect(0, 0, fw, fh), fh / 2, fh / 2)
+                    : new EllipseGeometry(new Rect((fw - fd) / 2, (fh - fd) / 2, fd, fd));
+            }
+            else FaceVeil.Clip = null;
+        }
+        // 背面(设置页)那张方卡也一样收掉, 换成它自己的圆盘 —— 进设置不会
+        // 突然从圆变回方。XAML 里 BackDisk 是 Back 那个 Grid 的第一个孩子(最底层)。
+        if (Back != null)
+        {
+            Back.Background = wheel ? Brushes.Transparent : PanelBg;
+            Back.BorderBrush = wheel ? Brushes.Transparent : DimEdge;
+        }
+        if (BackDisk != null)
+        {
+            BackDisk.Visibility = wheel ? Visibility.Visible : Visibility.Collapsed;
+            if (wheel)
+            {
+                BackDisk.Width = KEY9_BOX; BackDisk.Height = KEY9_BOX;
+                BackDisk.Fill = PanelBg;
+                BackDisk.Stroke = DimEdge;
+                BackDisk.StrokeThickness = 1;
+            }
+        }
+        // 贴纸风的方格纸 / 雏菊底纹也是方图, 轮盘下不露它的方角。
+        // 只在"刚切过去"时记住旧值, 切回来还回去(换皮肤会由 ApplyCore 重设)。
+        if (wheel != _diskWasWheel)
+        {
+            if (wheel) _decoOld = SkinDeco?.Opacity ?? 0;
+            else if (SkinDeco != null) SkinDeco.Opacity = _decoOld;
+            _diskWasWheel = wheel;
+        }
+        if (wheel && SkinDeco != null) SkinDeco.Opacity = 0;
+
+        // 轮盘外壳(左半圆 + 中间长方形 + 右半圆)是同一套东西:
+        // 九键时中间宽 0 合成圆盘, 全键盘时两半圆分开、中间张出 640 放 26 键。
+        if (WheelShell != null) WheelShell.Visibility = wheel ? Visibility.Visible : Visibility.Collapsed;
+        // 【窗口宽度恒定, 切布局一个数都不动】以前 726<->1080 来回改,
+        // Width 一变 SizeChanged 就在好几个 Dispatcher 帧里回调
+        // PositionBottomCenter, 而"改宽"和"补偿 Left"总被 WPF 分到两帧呈现,
+        // 于是整块界面(含旧脸照片)往左/右闪约 177px 再弹回 —— 用户录频
+        // 慢放看到的那一下。现在两种布局共用同一个宽度, 切换时窗口
+        // Width / Left 都不动, 分帧错位从根上不存在。
+        // 界面默认整块鼠标穿透(见 App.xaml.cs 齿轮那段): 方阵下左右多出的
+        // 透明留白不会挡游戏点击; 1080 也正好装得下轮盘全键盘胶囊(内容 1000)。
+        double wantW = KEY9_BOX + KEY26_BOX_W + 2 * WINDOW_PAD;
+        if (Math.Abs(Width - wantW) > 0.5) Width = wantW;
+        if (!wheel) { SyncChrome(false); return; }
+
+        // 【竖线的真凶】三块各自刷半透明 PanelBg, 拼接处要么叠两遍(变深)、
+        // 要么漏出底下(变浅) —— 就是"左右两条竖线切开半圆"。描边早就去掉了,
+        // 光把 BorderThickness 设为 0 治不了这个。
+        // 现在: 三块一律用**不透明同色**并互相压住几像素, 整体的半透明感
+        // 改由 WheelShell.Opacity 一次承担(合成之后再透明, 内部没有接缝)。
+        var solid = CapSolid();
+        foreach (var b in new[] { WheelCapMid, WheelCapL, WheelCapR })
+            if (b != null)
+            {
+                b.Background = solid;
+                b.BorderBrush = Brushes.Transparent;
+                b.BorderThickness = new Thickness(0);
+            }
+        double alpha = PanelBg is SolidColorBrush sc ? sc.Color.A / 255.0
+            : PanelBg is GradientBrush gd && gd.GradientStops.Count > 0
+                ? gd.GradientStops[0].Color.A / 255.0 : 1.0;
+        if (WheelShell != null) WheelShell.Opacity = alpha;
+        SyncCapsule();
+        SyncChrome(true);
+    }
+
+    Brush _capSolid; Brush _capSrc;
+    /// <summary>胶囊三块用的不透明底色(从主题面板色去掉 alpha)。换主题会重建。</summary>
+    Brush CapSolid()
+    {
+        if (_capSolid != null && ReferenceEquals(_capSrc, PanelBg)) return _capSolid;
+        _capSrc = PanelBg;
+        if (PanelBg is SolidColorBrush sc)
+            _capSolid = new SolidColorBrush(Color.FromRgb(sc.Color.R, sc.Color.G, sc.Color.B));
+        else if (PanelBg is GradientBrush gd)
+        {
+            var lg = gd as LinearGradientBrush;
+            var g = new LinearGradientBrush
+            {
+                StartPoint = lg?.StartPoint ?? new Point(0, 0),
+                EndPoint = lg?.EndPoint ?? new Point(1, 1),
+            };
+            foreach (var st in gd.GradientStops)
+                g.GradientStops.Add(new GradientStop(
+                    Color.FromRgb(st.Color.R, st.Color.G, st.Color.B), st.Offset));
+            _capSolid = g;
+        }
+        else _capSolid = PanelBg;
+        if (_capSolid.CanFreeze) _capSolid.Freeze();
+        return _capSolid;
+    }
+
+    /// <summary>
+    /// 三块外壳全部由 **ContentW 一个数**决定。展开动画动的就是 ContentW,
+    /// 所以"两个半圆向左右平移 + 中间长方形张开 + 26 键淡入"天生同一条曲线,
+    /// 不存在第二条动画、不会错帧, 也不会演完再跳一下。
+    /// </summary>
+    void SyncCapsule()
+    {
+        if (WheelShell == null || PadLayout != PadLayout.Wheel) return;
+        double d = KEY9_BOX;                          // 圆盘直径 = 高 360
+        double mid = Math.Max(0, ContentW - d);       // 中间长方形宽 0..640
+        // 半圆宽 180, 居中后只挪 **90** 两片才正好接成一个整圆。
+        // 写成 d/2(180) 会挪过头, 九键态就裂成"两片分开的半圆 + 中间一道白缝"。
+        double half = d / 4;
+        // 中间那块左右各多 2px、两片半圆各往中间多挪 1px —— 三块**互相压住**,
+        // 不留 1px 缝给抗锯齿漏底。同色不透明, 重叠处看不出来。
+        // 九键态 mid=0 时中间块宽 0(不能在圆心画一条 4px 竖条), 靠两片半圆重叠 2px。
+        if (WheelCapMid != null) WheelCapMid.Width = mid > 0 ? mid + 4 : 0;
+        if (WheelCapL != null) WheelCapL.RenderTransform = new TranslateTransform(-half - mid / 2 + 1, 0);
+        if (WheelCapR != null) WheelCapR.RenderTransform = new TranslateTransform(+half + mid / 2 - 1, 0);
+    }
+    /// <summary>窗口平时的宽(XAML 里那个 726), 胶囊那一屏之外一律还原。</summary>
+    const double BASE_WINDOW_W = 726;
+    /// <summary>胶囊两端留的窗口边距(每边 40)。</summary>
+    const double WINDOW_PAD = 40;
+    bool _diskWasWheel;
+    double _decoOld;
+    /// <summary>当前是不是全键盘那一屏(Render 每帧告诉我, 变了才刷一次)。</summary>
+    internal bool _wheelEn;
+
+    /// <summary>
+    /// 圆盘那一圈留白里要住的东西: 页码点 / 标题沿弧内写, LB / RB 变圆形小牌。
+    /// <para>方阵下一律还原成原样(Auto 尺寸 + 8 圆角 + 不平移), 一个数都不改。</para>
+    /// </summary>
+    void SyncChrome(bool wheel)
+    {
+        // 【外面的候选 / 预览框 / 提示框贴紧圆盘】卡片里的顶带 26 + 底带 34
+        // 内容早用位移挪进圆内了, 但两行还占着空白: 圆盘上沿距卡片上沿
+        // 10(margin)+26 = 36, 下沿距卡片下沿 34+10 = 44, 于是上面那几行和
+        // 下面的提示框都离圆盘老远。
+        // 【不动行高】正面和背面两张卡必须等高, 压行高会让翻设置页时窗口
+        // 突然长/短一截; 行高 0 还会把 SetDotsBar 那排点量成 0 直接挤没。
+        // 改用**等量正负 Margin**: 上 +D / 下 -D, 净高度不变、整体下移 D,
+        // 元素就"浮"到圆盘边上, 卡片结构一个数都不动。方阵下全部还原。
+        double down = wheel ? 36 : 0;      // 上面几行往圆盘上沿靠
+        double up = wheel ? 44 : 0;        // 下面提示框往圆盘下沿靠
+        if (NotePanel != null) NotePanel.Margin = new Thickness(0, down, 0, -down);
+        if (CandRow != null) CandRow.Margin = new Thickness(0, down, 0, -down);
+        if (PinyinRow != null) PinyinRow.Margin = new Thickness(0, 3 + down, 0, 3 - down);
+        if (StatusDock != null) StatusDock.Margin = new Thickness(0, 2 - up, 0, up);
+        // 行高没变, 页码点 / 标题的位移维持原值(圆内上弧 / 下弧)。
+        Shift(PunctDots, wheel ? -34 : 0);
+        Shift(QuickDots, wheel ? -34 : 0);
+        Shift(QuickTitle, wheel ? 32 : 0);
+        Shift(SetTitle, wheel ? 32 : 0);
+        // 方阵时它俩都贴各自卡片左上角; 轮盘时要**水平居中**才落在圆的上方弧内,
+        // 不然还歪在左边(见 uiprobe 的 wheel_settings 截图)。
+        var align = wheel ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        if (QuickTitle != null) QuickTitle.HorizontalAlignment = align;
+        if (SetTitle != null) SetTitle.HorizontalAlignment = align;
+        // 拼音候选 / 符号网格的 Margin 归 Render 管(gridMode 那一帧按是不是标点页
+        // 现给)。这里不能再塞一个固定值: 标点页的扇环键是按整个 360 圆盘画的,
+        // 容器一缩到 252, 圆心就会偏下 54px, 上半圈空出一大片。
+
+        // 【轮盘下圆牌贴住圆盘外沿】PageSides 默认贴卡片外面再各探 40,
+        // 圆牌中心离圆心约 247, 可圆盘半径只有 180 —— 中间空了 60 多像素。
+        // 给它钉一个固定宽度(圆盘直径 + 两边各留出"空隙 + 圆牌全宽"),
+        // 居中摆放, 圆牌就跟着收到离圆盘边 22px 处。方阵下原样还原。
+        if (PageSides != null)
+        {
+            const double plateW = 38, gap = 22;
+            PageSides.Width = wheel ? KEY9_BOX + 2 * (gap + plateW) : double.NaN;
+            PageSides.HorizontalAlignment = wheel
+                ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+            PageSides.Margin = wheel ? new Thickness(0) : new Thickness(-40, 0, -40, 0);
+        }
+
+        foreach (var plate in new[] { PagePlateL, PagePlateR })
+        {
+            if (plate == null) continue;
+            if (wheel)
+            {
+                plate.Width = 38; plate.Height = 38;
+                plate.CornerRadius = new CornerRadius(19);
+                plate.Padding = new Thickness(0);
+            }
+            else
+            {
+                plate.Width = double.NaN; plate.Height = double.NaN;   // 还原 Auto
+                plate.CornerRadius = new CornerRadius(8);
+                plate.Padding = new Thickness(7, 5, 7, 5);
+            }
+        }
+        // 圆牌里只留 "LB" / "RB" 两个字, ◀▶ 收掉(38 的圆塞两行会挤)
+        if (GridArrowLMark != null) GridArrowLMark.Visibility = wheel ? Visibility.Collapsed : Visibility.Visible;
+        if (GridArrowRMark != null) GridArrowRMark.Visibility = wheel ? Visibility.Collapsed : Visibility.Visible;
+        // 圆牌里只剩 LB / RB 一行, 原先给 ◀ 留的 1px 上边距会把字微微顶上去。
+        var labMargin = wheel ? new Thickness(0) : new Thickness(0, 1, 0, 0);
+        if (GridArrowLLab != null) GridArrowLLab.Margin = labMargin;
+        if (GridArrowRLab != null) GridArrowRLab.Margin = labMargin;
+    }
+
+    static void Shift(UIElement e, double dy) =>
+        e.RenderTransform = dy == 0 ? null : new TranslateTransform(0, dy);
+
     /// <summary>
     /// 换皮肤(下标)。**凡是走这里的都会落盘** —— 落盘不在这里做, 在 App 的 Theme
     /// setter 里(它调完本函数再 `Config.SaveTheme`)。
@@ -345,7 +702,11 @@ public partial class OverlayWindow
         // 这套主题本来就不跟缩放, 多这几像素无所谓)。浮字连边都没有。
         var edge = skin == 3 ? Brushes.Transparent : new SolidColorBrush(t.Edge);
         double r = skin == 3 ? 22 : light ? 20 : 14, bw = skin == 3 ? 0 : light ? 4 : 1;
-        foreach (var p in new[] { Root, Back, CandPanel })
+        // 【CandPanel 不在这三块里】符号面板 2.1.1 起就**不垫底板**(XAML 里是
+        // Transparent + BorderThickness=0)。早先它跟 Root/Back 一起被刷回 PanelBg,
+        // 于是轮盘标点页在圆盘上面又盖了一块 360 见方的方板 —— 用户看到的
+        // 「一个圆形背景 + 一个方形背景」就是它。方阵下也不该有, 一起撤。
+        foreach (var p in new[] { Root, Back })
         {
             p.Background = PanelBg;
             p.BorderBrush = edge;
@@ -393,6 +754,7 @@ public partial class OverlayWindow
         // 换主题会把上面那些圆角刷回"方块那一档", 所以最后得按当前形状再刷一遍
         // (圆形时按短边取; 可爱粉的九键在里面有例外, 保持花瓣自己的圆角)。
         ApplyKeyShape();
+        SyncDisk();          // 圆盘底板跟着换底色, 别留着上一个主题的深色
 
         // 底纹层: 可爱粉铺方格纸+火花; 清新不铺方格纸, 只在四角放雏菊/云/小熊;
         // 纯色 / 浮字整个关掉

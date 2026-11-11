@@ -7,6 +7,12 @@ public enum NavMode { Stick, DPad }
 
 public sealed class InputCore : IQuickHost
 {
+    // ---- 双拼(静态: 解析 / 滑行回调 / 键位判定都要读, 由 App 在切方案时设) ----
+    /// <summary>现在是不是双拼打法。false = 一直以来的九键拼音 T9。</summary>
+    public static bool SpOn;
+    /// <summary>9 颗键各绑了哪些声母 / 韵母(下标 1..9)。默认全空。</summary>
+    public static string[] SpBinds = Shuangpin.Empty();
+
     // ---- 状态(UI 直接读) ----
     public Layout Layout = Layout.CN9;
     public FocusZone Focus = FocusZone.Keyboard;
@@ -144,7 +150,8 @@ public sealed class InputCore : IQuickHost
     /// 固定方位(左上 = JKL), 要是按着 LB 的同时这一格还在跟着设置漂,
     /// 你就得边滑边想"这会儿左上角到底是啥", 那没法用。
     /// </summary>
-    public int QuickCell => Swap15 && !_slideHeld ? 1 : 5;
+    /// <summary>双拼下 9 颗键全参与打字, **没有快捷格**(返回 0, 长按开窗口F 就不会被触发)。</summary>
+    public int QuickCell => SpOn ? 0 : (Swap15 && !_slideHeld ? 1 : 5);
 
     /// <summary>
     /// 这一格按下 A 会往拼音里加哪个数字; 返回 0 = 这一格不打字(快捷格)。
@@ -153,6 +160,10 @@ public sealed class InputCore : IQuickHost
     /// </summary>
     public int DigitOfCell(int cell)
     {
+        // 【双拼下格子↔数字固定一一对应】绑定是按数字 1~9 存的, 所以这里必须
+        // 整个绕开 Swap15 —— 它会把 JKL / 快捷格在 1 与 5 之间搬来搬去, 一搬
+        // 用户配的键位就全错位了。中心那颗(5)在双拼下也是一颗普通输入键。
+        if (SpOn) return cell;
         if (cell == QuickCell) return 0;
         return cell is 1 or 5 ? 1 : cell;
     }
@@ -1232,7 +1243,9 @@ public sealed class InputCore : IQuickHost
             // 停在它上面是**常态** —— 进面板 / 换了类 / 松手, 三处都落在它上。
             if (active)
             {
-                int k = PointToGrid(nx, ny, GridColsNow, GridRowsNow);
+                int k = (WheelSectors && !GridPinyin)
+                    ? PointToWheelGrid(nx, ny)
+                    : PointToGrid(nx, ny, GridColsNow, GridRowsNow);
                 if (k >= 0 && k < GridCount() && k != GridIdx)
                 {
                     GridIdx = k;
@@ -1261,8 +1274,56 @@ public sealed class InputCore : IQuickHost
     /// <para>设置页的九宫格也用这一个(见 <see cref="SettingsStick"/>) —— 两处必须是
     /// 同一套手感, 不然九宫格里找一格和键盘上选键就成了两回事。</para>
     /// </summary>
+    /// <summary>
+    /// 轮盘那一档: 摇杆落点改按**扇区**判, 不再按 3×3 方格。
+    /// <para>静态开关由 App 在切大布局时设; 默认 false —— 方阵的手感、以及所有纯逻辑
+    /// 探针里对 PointTo9 的断言, 一个数都不变。</para>
+    /// <para>滑行输入本来就是按 8 扇区判的(SectorOf), 轮盘下两者天然对得上,
+    /// 不用给滑行单独写一套。</para>
+    /// </summary>
+    public static bool WheelSectors;
+
+    /// <summary>轮盘: 半径不到 0.42 算中心(5), 之外按角度分 8 份。</summary>
+    public static int PointToWheel(double nx, double ny)
+    {
+        double r = Math.Sqrt(nx * nx + ny * ny);
+        if (r < 0.42) return 5;
+        // ny 向上为正, 屏幕坐标向下为正 —— 取负, 于是 ang 和 SlotPanel.AngleOf
+        // 用的是同一套角度: 0=右, 90=下, 180=左, 270=上。
+        double ang = Math.Atan2(-ny, nx) * 180.0 / Math.PI;
+        if (ang < 0) ang += 360.0;
+        int sec = (int)Math.Floor((ang + 22.5) / 45.0) % 8;
+        // 0 右(6) → 1 右下(9) → 2 下(8) → 3 左下(7) → 4 左(4) → 5 左上(1)
+        // → 6 上(2) → 7 右上(3)
+        int[] map = { 6, 9, 8, 7, 4, 1, 2, 3 };
+        return map[sec];
+    }
+
+    /// <summary>
+    /// 轮盘下标点页(5×5)的摇杆落点。5×5 本来就是"中心 1 + 内圈 8 + 外圈 16",
+    /// 正好对上 24 个标点 + 中心「类型」标签: 半径分三层, 外圈每 45° 扇区再被
+    /// 一条径向线劈成两半 → 8×2 = 16。
+    /// <para>两张表按扇区顺序排(0=右, 1=右下, … 7=右上), 窗口画形状用同一份。</para>
+    /// </summary>
+    public static readonly int[] WG_Inner = { 13, 18, 17, 16, 11, 6, 7, 8 };
+    public static readonly int[] WG_Outer =
+        { 14, 19, 24, 23, 22, 21, 20, 15, 10, 5, 0, 1, 2, 3, 4, 9 };
+
+    public static int PointToWheelGrid(double nx, double ny)
+    {
+        double r = Math.Sqrt(nx * nx + ny * ny);
+        if (r < 0.32) return 12;                       // 5×5 正中: 类型标签, 不可选
+        double ang = Math.Atan2(-ny, nx) * 180.0 / Math.PI;
+        if (ang < 0) ang += 360.0;
+        int sec = (int)Math.Floor((ang + 22.5) / 45.0) % 8;
+        if (r < 0.68) return WG_Inner[sec];
+        int half = ((ang + 22.5) % 45.0) < 22.5 ? 0 : 1;
+        return WG_Outer[sec * 2 + half];
+    }
+
     public static int PointTo9(double nx, double ny)
     {
+        if (WheelSectors) return PointToWheel(nx, ny);
         int col = Math.Clamp((int)Math.Floor((nx + 1) / 2 * 3), 0, 2);
         int row = Math.Clamp((int)Math.Floor((1 - ny) / 2 * 3), 0, 2);
         return row * 3 + col + 1;
@@ -1554,6 +1615,10 @@ public sealed class InputCore : IQuickHost
         // 滑的过程中被切成别的布局了(比如同时按了 L3): 剩下的方向就不该再打字
         if (Layout != Layout.CN9) return;
         if (k < 1 || k > 9) return;
+        // 【双拼下滑行回中不输入中心键】摇杆松手自己回到正中间(格 5), 那一停
+        // 不该算「划过一颗键」。想输入 5 键, 把摇杆停在中心按 A 确认 —— 那条路
+        // 走的是 DigitOfCell(Key9), 双拼下返回 5, 自然就输进去了。
+        if (SpOn && k == 5) return;
         if (Digits.Length >= 16) return;           // 和按 A 那条路同一个上限
         Digits += (char)('0' + k);
         RefreshCands();
@@ -2083,7 +2148,8 @@ public sealed class InputCore : IQuickHost
 
         string first = syls[0];
         if (first.Length == 0 || !first.All(char.IsAsciiLetter)) return;
-        int len = Math.Min(T9Engine.ToT9(first).Length, Digits.Length);
+        // 双拼下一个音节恒占 2 键; 九键拼音才按「这个拼音的 T9 码有多长」算。
+        int len = Math.Min(SpOn ? 2 : T9Engine.ToT9(first).Length, Digits.Length);
         // SendPinyin 里会把 Digits 清空, 剩下的那截必须先留出来再发
         string rest = Digits.Substring(len);
 
@@ -2140,6 +2206,15 @@ public sealed class InputCore : IQuickHost
     // 这几个都是纯状态推演, 外面没有任何理由直接调, 也不值得为它们放宽可见性。
     // 刻意留着: "行和网格不许重复""拼过的整词要能进候选"这类规则只有断言能守住,
     // 而断言就得能摆状态。internal + 没有任何命令行参数能触达, 对用户是不可见的。
+    /// <summary>切输入方案时清掉半截拼音, 免得旧方案的候选留在新方案的拼音行里。</summary>
+    public void ResetInput()
+    {
+        Digits = "";
+        RefreshCands();
+        Dirty = true;
+    }
+
+    internal void DebugSlideKey(int k) => OnSlideKey(k);
     internal void DebugRefreshCands() => RefreshCands();
     internal void DebugOpenGrid() => OpenPinyinGrid();
     internal void DebugCloseGrid() => CloseGrid();
@@ -2329,6 +2404,15 @@ public sealed class InputCore : IQuickHost
     /// </summary>
     void RefreshCands()
     {
+        if (SpOn)
+        {
+            // 【双拼只在这里分叉】每 2 位一个音节, 所有可能性一次列进 Segs。
+            // 后面的拼音行 / 候选网格 / RB 上屏 / Y 切分 / 自学全是原来那套,
+            // 一个字都不用改 —— 双拼只换「按键 -> 拼音」这一层解析。
+            Segs = Shuangpin.SegsOf(Digits, SpBinds);
+            PinyinIdx = 0;
+            return;
+        }
         Segs = CompleteSegs(Digits);
         // 一个完整音节都凑不出来时(最典型就是刚按下第一个数字键)不能留空:
         // 补上"拼了一半"的候选。不然每打一个字, 头两三个按键拼音行都是一片空白,

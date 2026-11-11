@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -111,6 +111,44 @@ public partial class OverlayWindow
     // tools/fprobe 能把它编进去直接测(见 fprobe 第 26 组)。
     // 下面这些只是同名的转发, 好让这一文件里几百处调用点一行都不用改。
 
+    // ================= 布局小工具: 2 / 4 颗键摆在哪儿(2.4.21) =================
+    //
+    // 【为什么要按布局返回不同长度的列表】方阵九宫格用 (row,col) 的 Layout 表定位;
+    // 轮盘那 8 个槽却是**按 Cells 下标**依次落在扇区 1,2,3,4,6,7,8,9 上
+    // (见 SetNav.StickSlot / FillPanel), 想让某颗键落在左/右瓣就得在它前面垫 null。
+    // 轮盘那份长度正好 8, 一页装得下 —— 顺手治了"滑行页只有一页却还能翻页":
+    // 以前它给 9 项, 8 个槽被算成 2 页(PageTurnable 判 PagesOf>1), 翻过去是空白。
+    //
+    // 数字位置对照: 4 = 中行左(1,0), 6 = 中行右(1,2); 2 = 正上(0,1), 8 = 正下(2,1)。
+
+    /// <summary>两颗键在方阵里的摆法表: 第 1 项数字 4、第 2 项数字 6, 其余七格留空。</summary>
+    static List<Span> TwoLayout() => new List<Span>
+    {
+        new Span(1, 0), new Span(1, 2),
+        new Span(0, 0), new Span(0, 1), new Span(0, 2),
+        new Span(1, 1),
+        new Span(2, 0), new Span(2, 1), new Span(2, 2),
+    };
+
+    /// <summary>两颗键: 方阵摆 4/6, 轮盘摆左/右两瓣(第 4、5 槽)。</summary>
+    static List<SetCell> TwoCells(SetCell left, SetCell right) =>
+        SetNav.WheelMode
+            ? new List<SetCell> { null, null, null, left, right, null, null, null }
+            : new List<SetCell> { left, right };
+
+    static List<SetCell> TwoCells(IReadOnlyList<SetCell> xs) =>
+        TwoCells(xs.Count > 0 ? xs[0] : null, xs.Count > 1 ? xs[1] : null);
+
+    /// <summary>四颗键: 上 / 左 / 右 / 下。方阵摆数字 2/4/6/8, 轮盘摆四正瓣。</summary>
+    static List<SetCell> FourCells(SetCell up, SetCell left, SetCell right, SetCell down) =>
+        SetNav.WheelMode
+            ? new List<SetCell> { null, up, null, left, right, null, down, null }
+            : new List<SetCell> { null, up, null, left, null, right, null, down, null };
+
+    static List<SetCell> FourCells(IReadOnlyList<SetCell> xs) =>
+        FourCells(xs.Count > 0 ? xs[0] : null, xs.Count > 1 ? xs[1] : null,
+                  xs.Count > 2 ? xs[2] : null, xs.Count > 3 ? xs[3] : null);
+
     SetPage PageRoot() => new SetPage
     {
         Title = "设置",
@@ -120,8 +158,9 @@ public partial class OverlayWindow
             Cell("版本", Host != null && Host.Preview ? "预输入" : "直出", child: PageVer,
                  tip: () => "字先去哪儿。预输入版打在界面上的预览框里, 收起时整段送进游戏;"
                             + "直出版直接发给当前窗口。九键只解拼音、26 键只出英文, 两个版本一样。"),
-            Cell("皮肤", Themes.Length > 0 ? Themes[Math.Clamp(Host?.Theme ?? 0, 0, Themes.Length - 1)].Name : "",
-                 child: PageSkin, tip: () => "换面板和按键的底色。只换颜色, 键位和用法一点不变。"),
+            // 【2.4.21】皮肤搬到「键盘」里当第 8 项; 首页这格(数字 2)改成赞助。
+            Cell("赞助", "扫码支持", child: PageSponsor,
+                 tip: () => "点开是一整块二维码。用着顺手可以扫一下支持一下; 不扫一点不影响用。"),
             Cell("键盘", "九键 · 布局", child: PageKey,
                  tip: () => "九宫格长什么样: 键上要不要印数字、JKL 摆哪一颗、焦点要不要弹一下。"),
             Cell("滑行", Host != null && Host.SlideMode != SlideMode.Off ? "开着" : "关着", child: PageSlide,
@@ -166,20 +205,20 @@ public partial class OverlayWindow
                            on: () => (Host?.FxStyle ?? FxStyle.Plain) == s,
                            tip: () => FxStyles.Tip(s)));
             }
-            return l;
+            // 四档动效摆成上下左右(方阵 2/4/6/8, 轮盘四正瓣), 别挤在左上角。
+            return FourCells(l);
         },
     };
 
     SetPage PageVer() => new SetPage
     {
         Title = "版本",
-        Build = () => new List<SetCell>
-        {
+        Layout = TwoLayout,           // 两颗键摆数字 4 / 6, 左右对称
+        Build = () => TwoCells(
             Cell("预输入", "打在预览框", act: () => SetPreview(true), child: PageTier,
                  on: () => Host != null && Host.Preview, tip: () => VerTips[0]),
             Cell("直出", "发给当前窗口", act: () => SetPreview(false),
-                 on: () => Host != null && !Host.Preview, tip: () => VerTips[1]),
-        },
+                 on: () => Host != null && !Host.Preview, tip: () => VerTips[1])),
     };
 
     SetPage PageTier() => new SetPage
@@ -196,7 +235,7 @@ public partial class OverlayWindow
                            act: () => { if (Host != null) Host.PasteTier = (int)tier; RefreshSettings(); },
                            on: () => Host != null && Host.PasteTier == (int)tier));
             }
-            return l;
+            return FourCells(l);      // 四档同样摆上下左右
         },
     };
 
@@ -227,6 +266,12 @@ public partial class OverlayWindow
     SetPage PageKey() => new SetPage
     {
         Title = "键盘",
+        // 【2.5.0】中心圆**可以放按键**。方阵下这 8 项按 3×3 顺序摆, 第 5 项
+        // 「调整窗口」正好落在正中间(数字 5); 轮盘下以前把 9 项压成 8 个扇区、
+        // 中心留空白圆, 于是「调整窗口」被挤到右边扇区、后面全错位。现在
+        // 声明第 5 项(index 4)占中心圆, 末尾补一个空位凑满数字 1~9,
+        // 方阵和轮盘的按键位置就一一对应了(方阵下 WheelCenter 不参与摆位)。
+        WheelCenter = 4,
         Build = () => new List<SetCell>
         {
             Cell("九键数字", Key9Num ? "显示" : "隐藏", child: PageKey9Num,
@@ -241,9 +286,15 @@ public partial class OverlayWindow
                             + "长条的键变成胶囊 —— 圆的直径就是原来那个方块的边长, 键盘一点"
                             + "没变大也没变小, 变的只有圆角。布局、窗口大小、动效都不受影响。"),
             Cell("JKL 位置", Host != null && Host.Swap15 ? "正中间" : "左上", child: PageSwap,
+                 off: () => Host?.PinyinMode == PinyinMode.Shuangpin,
                  tip: () => "换的是格子不是数字: JKL 无论在哪颗上, 打出来的都还是 1。"
                             + "按住 LB 滑行时一律按「JKL 左上」来 —— 滑行靠摇杆转圈取键, "
                             + "那时候左上角必须恒为 JKL。"),
+            // 【2.4.21 顺序按用户拍板】1 九键数字 / 2 按键风格 / 3 JKL 位置 /
+            // 4 键盘布局 / 5 调整窗口 / 6 九键双拼 / 7 编辑快捷 / 8 皮肤(原在首页)。
+            Cell("键盘布局", PadLayouts.Name(Host?.PadLayout ?? PadLayout.Square), child: PagePadLayout,
+                 tip: () => "点进去挑: 方阵是一直以来的 3×3 方块, 轮盘是整个键盘区变成"
+                            + "**内切圆盘**(中间一颗圆 + 外圈 8 瓣扇环)。圆和原来的方形一样大, 窗口不变大。"),
             // 【进去先翻回正面】看着的是键盘, 缩放 / 摆位才看得出效果 —— 不然调了半天,
             // 眼前还是设置页那九格。翻面归窗口自己管, 主程序那边只管"进那一档"。
             Cell("调整窗口", $"{(int)(Scale * 100)}%", act: () =>
@@ -255,16 +306,153 @@ public partial class OverlayWindow
                             + "**左摇杆**挪位置, 调好按 **B** 存下并退出(中途不动就还是原样)。"
                             + "以前是按住 R3 调 —— 那颗键在摇杆底下, 手正推着摇杆选键的时候"
                             + "够不着, 而且得一直摁着, 一松手就退出去了。"),
+            Cell("九键/双拼", PinyinModes.Name(Host?.PinyinMode ?? PinyinMode.T9), child: PagePinyinMode,
+                 tip: () => "九键拼音: 一直以来的 T9, 数字串随便按, 引擎自己切成音节。"
+                            + "双拼: **每两键一个音节**, 9 颗键各绑一组声母 / 韵母, 由你自己定。"
+                            + "双拼默认全空, 要先去「双拼自定义」配好才打得出字。"),
+            // 快捷面板第二条入口: 单击直接进, 九键拼音 / 双拼都能用。
+            // 双拼下首页那颗快捷格没了(9 键都要打字), 就只剩这一条。
+            Cell("编辑快捷短语", "单击进入", act: () => Host?.OpenQuick(),
+                 tip: () => "编辑 9 颗数字键上绑的快捷短语 / 快捷键。九键拼音下首页那颗"
+                            + "「快捷」长按也能进; 双拼下从这里进。"),
+            Cell("皮肤", Themes.Length > 0 ? Themes[Math.Clamp(Host?.Theme ?? 0, 0, Themes.Length - 1)].Name : "",
+                 child: PageSkin, tip: () => "换面板和按键的底色。只换颜色, 键位和用法一点不变。"),
         },
+    };
+
+    /// <summary>
+    /// 键盘布局: 单独钻进去一层, 两个选项**左右并排**摆(中间那格留空)。
+    /// 按 A 才是切换 —— 以前点一下直接切, 会把当前这一层连同页面一起重搭,
+    /// 手一滑就换了布局。
+    /// </summary>
+    SetPage PagePadLayout() => new SetPage
+    {
+        Title = "键盘布局",
+        // 【2.4.21 统一走两键布局】方阵摆数字 4/6, 轮盘摆左/右两瓣, 中间留空。
+        // 轮盘那份正好 8 项, 不像以前 9 项 / 8 槽那样被算成两页、还能翻出空白页。
+        Layout = TwoLayout,
+        Build = () => TwoCells(
+            Cell("方阵", "3×3 方块 · 默认",
+                 act: () => { if (Host != null) Host.PadLayout = PadLayout.Square; },
+                 on: () => (Host?.PadLayout ?? PadLayout.Square) == PadLayout.Square,
+                 tip: () => "一直以来的九宫格。九颗键是圆角方块, 摇杆按 3×3 落点选键。"),
+            Cell("轮盘", "圆盘 + 8 扇环",
+                 act: () => { if (Host != null) Host.PadLayout = PadLayout.Wheel; },
+                 on: () => Host?.PadLayout == PadLayout.Wheel,
+                 tip: () => "整个键盘区变成内切圆盘: 中间一颗圆(快捷格 5), 外圈 8 瓣"
+                            + "被中心圆咬掉一口的扇环。摇杆往哪个方向推就选哪一瓣。")),
     };
 
     /// <summary>
     /// 按键风格: 摆几项由 <see cref="KeyShapes.All"/> 那张表说了算(和换页动效同一套
     /// 规矩) —— 名字 / 第二行小字 / 底下的长说明都从表里来, 加一档只要往表里补一条。
     /// </summary>
+    /// <summary>
+    /// 九键 / 双拼: 钻进去一层, 两个模式 + 一个自定义入口。
+    /// 和「键盘布局」子页一个套路 —— 不点一下直接切, 免得手一滑换了打法。
+    /// </summary>
+    SetPage PagePinyinMode() => new SetPage
+    {
+        Title = "九键/双拼",
+        Nine = false,
+        Layout = () => new List<Span>
+        {
+            new Span(0, 0), new Span(0, 1), new Span(0, 2),
+            new Span(1, 0), new Span(1, 1), new Span(1, 2),
+            new Span(2, 0), new Span(2, 1), new Span(2, 2),
+        },
+        Build = () => new List<SetCell>
+        {
+            Cell("九键拼音", "T9 · 默认",
+                 act: () => { if (Host != null) Host.PinyinMode = PinyinMode.T9; },
+                 on: () => (Host?.PinyinMode ?? PinyinMode.T9) == PinyinMode.T9,
+                 tip: () => "一直以来的打法: 数字串随便按, 引擎切成可能的拼音给你挑。"),
+            Cell("双拼", "两键一音节",
+                 act: () => { if (Host != null) Host.PinyinMode = PinyinMode.Shuangpin; },
+                 on: () => Host?.PinyinMode == PinyinMode.Shuangpin,
+                 tip: () => "第一键声母、第二键韵母, 两键拼一个音节。键位完全由你定,"
+                            + "没配好之前按了打不出字。"),
+            Cell("双拼自定义", "9 颗键", child: PageSpCustom,
+                 tip: () => "进去点一颗键, 再从全部声母 / 韵母里挑要绑的。"
+                            + "勾上的再点一下就取消; 别的键已经占了的会置灰; 按 B 退出即确认。"),
+            null, null, null, null, null, null,
+        },
+    };
+
+    /// <summary>双拼自定义第一层: 9 颗空白键, 点哪颗进去配哪颗。</summary>
+    SetPage PageSpCustom() => new SetPage
+    {
+        Title = "双拼自定义",
+        Nine = true,
+        Rows = 3,
+        // 【轮盘下中心圆也要能设置】默认轮盘设置页会把中心留成空白圆、一页只放 8 项,
+        // 9 颗键就少了一颗(用户报「只有 8 个键」)。这页和「绑数字」一样九颗一个不少。
+        WheelKeep9 = true,
+        Build = () =>
+        {
+            var l = new List<SetCell>();
+            for (int k = 1; k <= 9; k++)
+            {
+                int key = k;
+                int n = Host?.SpCount(key) ?? 0;
+                l.Add(Cell(key.ToString(), n > 0 ? n + " 项" : "",
+                           child: () => PageSpItem(key),
+                           tip: () => "第 " + key + " 颗键。进去之后把想绑的声母 / 韵母"
+                                      + "逐个点上勾; 同一项不能同时绑在两颗键上。"));
+            }
+            return l;
+        },
+    };
+
+    /// <summary>
+    /// 双拼自定义第二层: 全部 59 项按字母表顺序分页, **每页 8 项 + 正中一颗
+    /// 「长按清除」**。中心格在方阵下就是 3×3 的正中那格, 轮盘下是中心圆
+    /// (WheelCenter = 4, 和「绑数字」那页同一个套路) —— 每一页都有, 不用翻回
+    /// 第一页才能清。零声母 △ 排在第一页第一格, 副标题写着「零声母」。
+    /// <para>清空是破坏性的, 所以挂在**按住 A 半秒**上(见 TickSpClear), 短按没反应:
+    /// 摇杆一松手就落在中心那颗, 短按就清的话太容易误触。</para>
+    /// </summary>
+    SetPage PageSpItem(int key) => new SetPage
+    {
+        Title = "键 " + key,
+        Nine = true,
+        Rows = 3,
+        WheelCenter = 4,
+        Build = () =>
+        {
+            var l = new List<SetCell>();
+            var all = Shuangpin.All;
+            int pages = (all.Length + 7) / 8;          // 每页 8 项, 第 9 格让给清除键
+            for (int pg = 0; pg < pages; pg++)
+                for (int j = 0; j < 9; j++)
+                {
+                    if (j == 4)
+                    {
+                        int n = Host?.SpCount(key) ?? 0;
+                        l.Add(Cell("长按清除", n > 0 ? "本键 " + n + " 项" : "本键未配置",
+                                   longAct: () => { Host?.SpClear(key); RefreshSettings(); },
+                                   tip: () => "按住 A 半秒: 清空第 " + key + " 颗键上绑的"
+                                              + "全部声母 / 韵母, 别的键不受影响。"));
+                        continue;
+                    }
+                    int idx = pg * 8 + (j < 4 ? j : j - 1);
+                    if (idx >= all.Length) { l.Add(null); continue; }
+                    string it = all[idx];
+                    l.Add(Cell(Shuangpin.ShortOf(it), Shuangpin.KindOf(it),
+                               act: () => { Host?.SpToggle(key, it); RefreshSettings(); },
+                               on: () => Host?.SpHas(key, it) ?? false,
+                               off: () => Host?.SpTaken(key, it) ?? false,
+                               tip: () => Shuangpin.KindOf(it) + "「" + Shuangpin.ShortOf(it) + "」"
+                                          + (Host?.SpTaken(key, it) ?? false ? ": 已经绑在别的键上了" : "")));
+                }
+            return l;
+        },
+    };
+
     SetPage PageKeyShape() => new SetPage
     {
         Title = "按键风格",
+        Layout = TwoLayout,
         Build = () =>
         {
             var l = new List<SetCell>();
@@ -277,25 +465,25 @@ public partial class OverlayWindow
                            on: () => (Host?.KeyShape ?? KeyShape.Square) == s,
                            tip: () => KeyShapes.Tip(s)));
             }
-            return l;
+            return TwoCells(l);
         },
     };
 
     SetPage PageKey9Num() => new SetPage
     {
         Title = "九键数字",
-        Build = () => new List<SetCell>
-        {
+        Layout = TwoLayout,
+        Build = () => TwoCells(
             Cell("显示", "数字 + 字母", act: () => SetKey9Num(true),
                  on: () => Key9Num, tip: () => "键上上面数字、下面字母, 照着数字按就行。"),
             Cell("隐藏", "只留字母", act: () => SetKey9Num(false),
-                 on: () => !Key9Num, tip: () => "键上只留 ABC 那串字母, 画面最干净。"),
-        },
+                 on: () => !Key9Num, tip: () => "键上只留 ABC 那串字母, 画面最干净。")),
     };
 
     SetPage PageSwap() => new SetPage
     {
         Title = "JKL 的位置",
+        Layout = TwoLayout,
         Build = () =>
         {
             var l = new List<SetCell>();
@@ -307,41 +495,41 @@ public partial class OverlayWindow
                 // 说什么就看是什么, 再加注脚反而绕。
                 string note = k == 0 ? "正中间" : "左上角";
                 l.Add(Cell(note, "", tip: () => SwapTips[k],
-                           act: () => { if (Host != null) Host.Swap15 = k == 0; RefreshSettings(); },
+                           // 双拼下 9 颗键全参与打字, 没有 JKL / 快捷格互换这回事
+                           act: () => { if (Host?.PinyinMode == PinyinMode.Shuangpin) return;
+                                        if (Host != null) Host.Swap15 = k == 0; RefreshSettings(); },
                            on: () => (k == 0) == (Host != null && Host.Swap15)));
             }
-            return l;
+            return TwoCells(l);
         },
     };
 
     SetPage PageSlide() => new SetPage
     {
         Title = "滑行输入",
-        // 【位置是特意摆的】开关横向摆(4 开 / 6 关, 左边那个是当前的下法),
-        // 两项判定竖着摞在正上(2)和正下(8) —— 开关是成对的、一眼要看齐的东西;
-        // 判定的两个数字要往里钻, 塞在上下的正中间摇杆一推就到, 不和开关争位置。
-        Build = () => new List<SetCell>
-        {
-            null,                                   // 1 左上
+        // 【2.4.21 四颗键摆十字】开/关在左右(数字 4/6), 触发判定/连发判定在上下
+        // (数字 2/8)。方阵本来就这么摆, 但轮盘以前照抄九项 3×3 的表, 8 个槽装不下
+        // 9 项 -> 被算成 2 页、还露出一对能翻出空白页的 LB/RB。现在轮盘那份正好 8 项,
+        // 四个内容落在上/左/右/下四个正瓣, 一页装完。
+        Build = () => FourCells(
+            // 上
             Cell("触发判定", "十档", child: PageDwell,
                  tip: () => "在一格上**停够这么久**才把它当成你要的那个键; 停不够就当你是路过蹭过去的。"
                             + "调快 = 灵敏但容易多认(按 X 删一下就行); 调慢 = 稳但可能漏。"),
-            null,                                   // 3 右上
+            // 左
             Cell("开", "LB 画字", act: () => SetSlide(SlideMode.Type),
                  on: () => Host != null && Host.SlideMode != SlideMode.Off,
                  tip: () => "按住 LB, 左摇杆朝某个方向推过去停一下 —— 摇杆绕一圈就是九个方向, "
                             + "八个角上八个键, 左上角那颗是 JKL。推过去之后**停住**才算一个键。"),
-            null,                                   // 5 正中
+            // 右
             Cell("关", "LB 还是 LB", act: () => SetSlide(SlideMode.Off),
                  on: () => Host != null && Host.SlideMode == SlideMode.Off,
                  tip: () => "关掉之后 LB 什么也不多, 摇杆只用来挪光标。"),
-            null,                                   // 7 左下
+            // 下
             Cell("连发判定", "十二档", child: PageRepeat,
                  tip: () => "一个键已经被认下之后, **你还停着不动**, 它会每隔这么久再给你一个同样的键 —— "
                             + "打 66 / 777 这类就靠它。和「触发判定」是两回事: 那个管多久才认, 这个管认了之后隔多久重复。"
-                            + "调小 = 一串字母出得快; 调大 = 不容易多出来。"),
-            null,                                   // 9 右下
-        },
+                            + "调小 = 一串字母出得快; 调大 = 不容易多出来。")),
     };
 
     /// <summary>
@@ -496,8 +684,8 @@ public partial class OverlayWindow
         Build = () => new List<SetCell>
         {
             Cell("清除", "还得过一道", child: PageClearUse,
-                 tip: () => "把记住的拼音顺序全忘掉, 回到字典原本的排法; **窗口F 里的快捷短语"
-                            + "/ 快捷键也一起清空**(2.4.7 起两边一起清)。**点完会再浮一层**: "
+                 tip: () => "输入习惯、窗口F 的快捷短语 / 快捷键、**双拼 9 颗键的自定义**"
+                            + "一起全清(2.4.21 起三样都清), 什么都不剩。**点完会再浮一层**: "
                             + "左边是删、右边是不删, 手滑按错也删不掉。"),
             // 【2.4.7 点完先翻回正面】这两个的结果提示在卡片下面那行(「滑行」那块板),
             // 那是键盘那一面上的东西 —— 不翻回来的话点了什么都没处显示。和键盘页
@@ -507,7 +695,8 @@ public partial class OverlayWindow
                      if (Flipped) Flip(false);
                      Host?.ExportUse();
                  },
-                 tip: () => "存成一个文件, 换机器时带着走。**存在柄输.exe 旁边的文件夹里**, "
+                 tip: () => "把这一台的数据**全部**存成一个文件: 输入习惯 + 快捷短语 + "
+                            + "双拼键位。换机器时带着走。**存在柄输.exe 旁边的文件夹里**, "
                             + "文件名带日期, 不会覆盖旧的。"),
             Cell("导入", "并进来", act: () =>
                  {
@@ -516,7 +705,8 @@ public partial class OverlayWindow
                  },
                  tip: () => "从柄输.exe 旁边的文件夹里读那个备份, 不用挑。那文件夹里"
                             + "**只留一个** 柄输-数据-*.txt(多了会让你删到只剩一个)。"
-                            + "**这台机器已经有数据的话不让导** —— 怕把现有的搞乱。"),
+                            + "**这台机器已有任何数据(习惯 / 快捷 / 双拼键位)都不让导**"
+                            + " —— 怕把现有的搞乱; 想导就先去「清除」清干净。"),
             Cell("日志", "打开 log", act: () => Host?.OpenLog(),
                  tip: () => "打开 log.txt。出问题的时候这玩意儿最有用: 启动、按键、贴没贴上都记着。"),
             Cell("目录", "数据文件夹", act: () => Host?.OpenDataDir(),
@@ -544,23 +734,16 @@ public partial class OverlayWindow
     SetPage PageClearUse() => new SetPage
     {
         Title = "清除数据",
-        Build = () => new List<SetCell>
-        {
-            null,                                   // 1 左上
-            null,                                   // 2 正上
-            null,                                   // 3 右上
+        Layout = TwoLayout,
+        Build = () => TwoCells(
             Cell("删除", "全忘掉",
-                 tip: () => "输入习惯和窗口F 里的快捷短语 / 快捷键**一起清空**, 候选回到"
-                            + "字典原本的排法。**一旦忘了就找不回来。** 删完自动退回上一层。",
+                 tip: () => "输入习惯、窗口F 的快捷短语 / 快捷键、**双拼 9 颗键的自定义**"
+                            + "全部清空, 候选回到字典原本的排法, 双拼也回到全空。"
+                            + "**一旦忘了就找不回来。** 删完自动退回上一层。",
                  act: () => { Host?.ClearUse(); SettingsBack(false); RefreshSettings(); }),
-            null,                                   // 5 正中: 空着
             Cell("取消", "什么都不动",
-                 tip: () => "原样退回去, 你攒的那些顺序还是老样子。",
-                 act: () => { SettingsBack(false); RefreshSettings(); }),
-            null,                                   // 7 左下
-            null,                                   // 8 正下
-            null,                                   // 9 右下
-        },
+                 tip: () => "原样退回去, 你攒的那些顺序和键位还是老样子。",
+                 act: () => { SettingsBack(false); RefreshSettings(); })),
     };
 
     /// <summary>
@@ -577,6 +760,7 @@ public partial class OverlayWindow
     SetPage PageAbout() => new SetPage
     {
         Title = "关于",
+        WheelSolo = true,          // 轮盘下: 就一颗大圆, 文字写圆心, 不摆 8 瓣
         // **九格并成一大格**: 就这一行声明。
         // 摆在哪儿、摇杆落在哪儿、浮起来放大多少、字号多大, 
         // 全由 SetNav 按这个矩形推出来(见 SetNav.TileOf)。
@@ -587,12 +771,119 @@ public partial class OverlayWindow
         },
     };
 
+    /// <summary>
+    /// 赞助: 和「关于」一样是九格并成的一整块(轮盘下就是一颗大圆), 展示收款码。
+    /// <para>【2.5.0 用回图片, 但图片编译进 exe】<c>sponsor.png</c> 是 csproj 里的
+    /// <c>Resource</c>, 打进程序集; 发布目录和 zip 里**没有独立 PNG**, 删不掉也换不掉。</para>
+    /// </summary>
+    static BitmapImage _sponsorBmp;
+    static bool _sponsorTried;
+    /// <summary>
+    /// 显式读流, 不能写 <c>new BitmapImage(packUri)</c>: 资源万一不在(比如单独跑的
+    /// 探针程序集没带这张图), 它会在 FillPanel 里抛未处理的 IOException 把进程带崩。
+    /// 读不到只留一行提示, 绝不拖垮设置页。
+    /// </summary>
+    static BitmapImage SponsorBitmap
+    {
+        get
+        {
+            if (_sponsorTried) return _sponsorBmp;
+            _sponsorTried = true;
+            try
+            {
+                var info = System.Windows.Application.GetResourceStream(
+                    new Uri("pack://application:,,,/sponsor.png", UriKind.Absolute));
+                if (info != null)
+                {
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = info.Stream;
+                    bmp.EndInit();
+                    _sponsorBmp = bmp;
+                }
+            }
+            catch { _sponsorBmp = null; }
+            return _sponsorBmp;
+        }
+    }
+
+    object SponsorBox()
+    {
+        var bmp = SponsorBitmap;
+        FrameworkElement content = bmp != null
+            ? new Image
+            {
+                Source = bmp,
+                Stretch = Stretch.Uniform,
+                Width = 168, Height = 168,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            }
+            : new TextBlock
+            {
+                Text = "二维码资源没找到",
+                Foreground = Brushes.Black,
+                FontSize = 14,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        // 写明这是微信的码, 免得对着它打开支付宝扫半天。
+        var hint = new TextBlock
+        {
+            Text = "微信扫码",
+            FontSize = 13,
+            Foreground = Brushes.Black,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        var stack = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        stack.Children.Add(content);
+        stack.Children.Add(hint);
+        // 白底必须跟着图片一起被搬走: 轮盘下 WheelKey.TakeText 只搬 Child,
+        // 少这层白底, 二维码就糊在蓝色大圆上扫不出来了。
+        var plate = new Border
+        {
+            Background = Brushes.White,
+            Width = 210, Height = 210,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = stack,
+        };
+        return new Border
+        {
+            Background = Brushes.White,
+            BorderBrush = DimEdge,
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(SET_GAP),
+            Child = plate,
+        };
+    }
+
+    SetPage PageSponsor() => new SetPage
+    {
+        Title = "赞助",
+        WheelSolo = true,
+        Layout = () => new List<Span> { new Span(0, 0, 3, 3) },
+        Build = () => new List<SetCell> { Cell("", "", custom: SponsorBox) },
+    };
+
     /// <summary>「已复制」那三个字亮多久。</summary>
     SetPage QuickListPage() => new SetPage
     {
         Title = InputCore.Q_LAYER_LIST,
         Nine = true,
         Rows = 3,
+        // 轮盘下这九格对应数字 1~9, 中心那颗圆**就是 5**, 不能留空白圆 ——
+        // 留着就只剩 8 个槽位, 数字 9 会被挤到第二页。
+        WheelKeep9 = true,
         Build = () =>
         {
             var list = new List<SetCell>();
@@ -619,6 +910,8 @@ public partial class OverlayWindow
         Title = InputCore.Q_LAYER_DEEP,
         Nine = true,
         Rows = 2,                        // 第三行让给底下那条长条
+        WheelCenter = 4,                 // 第 5 格(绑在数字几)摆中心圆上
+        WheelLong = 6,                   // 第 7 格(789 合成)画底部长扇环
         // **第七格横跨整行** = "7 8 9 三格合成一条"。就这一行声明, 别的
         // (它占哪个矩形、光标怎么落到它上面)全由 SetNav 按这张表推出来。
         Layout = () => new List<Span>
@@ -659,6 +952,7 @@ public partial class OverlayWindow
         Title = InputCore.Q_LAYER_NUM,
         Nine = true,
         Rows = 3,
+        WheelKeep9 = true,     // 轮盘下中心那颗圆就是数字 5, 九个数字一个不少
         Build = () =>
         {
             int slot = _qSlot;

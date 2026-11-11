@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -238,7 +238,9 @@ public partial class App : Application, ISettingsHost
         // 短语直接用预输入版那个记事本预览框里的字 —— 不再另开输入窗口,
         // 字本来就在框里。直出版没有预览框(字直接打进游戏), 那边 QuickNoteText
         // 返回 null, "写入短语"这个动作就只给一句提示。
-        _core.QuickNoteText = () => _win.Preview ? _win.NoteText : null;
+        // 录快捷键那一页**不管直出版还是预输入版**都要弹预览框记键:
+        // 以前直出版直接返回 null, QuickStartHotkey 就不写、框也就不出现。
+        _core.QuickNoteText = () => _win.NoteText;
         _core.QuickSetNote = s => _win.QuickPutNote(s);
         // 发快捷键之前把焦点还给游戏。不接 GameMode.Deliver 了 —— 那套"复制 → 粘贴
         // → 回车"是为"收起键盘"设计的, 在 F 里发短语会把焦点抢走, 预输入版一发现
@@ -288,6 +290,19 @@ public partial class App : Application, ISettingsHost
         var keyShape = Config.LoadKeyShape();
         _win.KeyShape = keyShape;
         Log("按键形状: " + KeyShapes.Name(keyShape));
+
+        var padLayout = Config.LoadPadLayout();
+        _win.PadLayout = padLayout;
+        InputCore.WheelSectors = padLayout == PadLayout.Wheel;
+        SetNav.WheelMode = padLayout == PadLayout.Wheel;
+        Log("键盘布局: " + PadLayouts.Name(padLayout));
+
+        // 双拼: 默认全空, 没自定义过就是打不出字(不崩、不出怪串)。
+        InputCore.SpBinds = Config.LoadSpBinds();
+        _pinyinMode = Config.LoadPinyinMode();
+        InputCore.SpOn = _pinyinMode == PinyinMode.Shuangpin;
+        Log("输入方案: " + PinyinModes.Name(_pinyinMode)
+            + " / 已配 " + InputCore.SpBinds.Skip(1).Count(x => x.Length > 0) + " 颗键");
 
         _win.LostActivation += OnLostActivation;
 
@@ -668,6 +683,90 @@ public partial class App : Application, ISettingsHost
         }
     }
 
+    /// <summary>
+    /// 键盘大布局(见 PadLayout)。真值在窗口上; 落盘 + 把摇杆判定切到扇区在这里做。
+    /// </summary>
+    public PadLayout PadLayout
+    {
+        get => _win.PadLayout;
+        set
+        {
+            if (value == _win.PadLayout) return;
+            // 【静态开关必须先设】_win.PadLayout 里会 RebuildLayers 重搭设置页,
+            // 那时 SetNav.SlotsOf 就得已经是新布局的值了 —— 设晚了会按旧的一页
+            // 8 项去搭方阵页, 光标和格子全错。
+            InputCore.WheelSectors = value == PadLayout.Wheel;
+            SetNav.WheelMode = value == PadLayout.Wheel;
+            _win.PadLayout = value;
+            Config.SavePadLayout(value);
+            Log("键盘布局 -> " + PadLayouts.Name(value));
+        }
+    }
+
+    // ---- 输入方案 / 双拼自定义 ----
+    PinyinMode _pinyinMode = PinyinMode.T9;
+
+    public PinyinMode PinyinMode
+    {
+        get => _pinyinMode;
+        set
+        {
+            if (value == _pinyinMode) return;
+            _pinyinMode = value;
+            // 【静态开关必须先设】后面 ResetInput 会走 RefreshCands, 那时解析
+            // 就得已经是新方案了; 设置页重画也要读它来决定 JKL 位置置不置灰。
+            InputCore.SpOn = value == PinyinMode.Shuangpin;
+            _core.ResetInput();
+            Config.SavePinyinMode(value);
+            _win.RefreshSettings();
+            Log("输入方案 -> " + PinyinModes.Name(value));
+        }
+    }
+
+    public bool SpHas(int key, string item) => Shuangpin.Has(InputCore.SpBinds, key, item);
+
+    /// <summary>这一项是不是已经被**别的**键绑了(自定义页里要置灰、不许抢)。</summary>
+    public bool SpTaken(int key, string item)
+    {
+        int owner = Shuangpin.OwnerOf(InputCore.SpBinds, item);
+        return owner != 0 && owner != key;
+    }
+
+    public void SpToggle(int key, string item)
+    {
+        Shuangpin.Toggle(InputCore.SpBinds, key, item);
+        Config.SaveSpBinds(InputCore.SpBinds);   // 每次点完立刻落盘, B 退出即确认
+    }
+
+    /// <summary>长按清除: 一颗键上的声母 / 韵母全解绑, 别的键一点不碰。</summary>
+    public void SpClear(int key)
+    {
+        if (key < 1 || key > 9 || InputCore.SpBinds == null
+            || InputCore.SpBinds.Length <= key) return;
+        if ((InputCore.SpBinds[key] ?? "").Length == 0) return;
+        InputCore.SpBinds[key] = "";
+        Config.SaveSpBinds(InputCore.SpBinds);
+        _core.ResetInput();                     // 正拼到一半的那串别留着
+        Log("双拼 键 " + key + " 已清空");
+    }
+
+    public int SpCount(int key) => Shuangpin.CountOf(InputCore.SpBinds, key);
+
+    /// <summary>
+    /// 设置→键盘→「编辑快捷短语」: 单击直接进窗口F。
+    /// 九键拼音下首页那颗快捷格照旧能长按进, 这里是**第二条入口**, 两种打法都有;
+    /// 双拼下首页没有快捷格了, 就只剩这一条。
+    /// </summary>
+    public void OpenQuick()
+    {
+        // 先把设置那一摞退到根: 不然从深层页面点进来, 设置栈还停在那一层,
+        // 下次进设置就直接落回深层了。
+        _win.SettingsBack(true);
+        if (_win.Flipped) _win.Flip(false);      // 从背面(设置页)翻回正面
+        _core.Settings = false;
+        _core.QuickOpenPanel();
+    }
+
     public int SlideDwell
     {
         get => _core.SlideDwellMs;
@@ -936,8 +1035,8 @@ public partial class App : Application, ISettingsHost
     }
 
     /// <summary>
-    /// 设置页的"清除数据": 输入习惯**和**窗口F 的快捷短语一起清(2.4.7 起;
-    /// 以前只清输入习惯, 用户要求两边一起清)。文件里清掉, 内存里也清掉。
+    /// 设置页的"清除数据": 输入习惯 + 窗口F 快捷 + **双拼 9 颗键的自定义**一起清光
+    /// (2.4.21 起三样全清; 用户要的"清除就是什么都没有")。文件里清掉, 内存里也清掉。
     /// </summary>
     public void ClearUse()
     {
@@ -945,7 +1044,11 @@ public partial class App : Application, ISettingsHost
         Config.SaveUse(T9Engine.DumpUse(), T9Engine.DumpLast());
         int q = QuickStore.Count;
         QuickStore.ClearAll();
-        Log($"数据已清除: 输入习惯 + 快捷 {q} 条");
+        int sp = InputCore.SpBinds == null ? 0
+            : InputCore.SpBinds.Skip(1).Count(x => !string.IsNullOrEmpty(x));
+        InputCore.SpBinds = Shuangpin.Empty();
+        Config.SaveSpBinds(InputCore.SpBinds);
+        Log($"数据已清除: 输入习惯 + 快捷 {q} 条 + 双拼键位 {sp} 颗");
         _win.RefreshSettings();
     }
 
@@ -965,9 +1068,13 @@ public partial class App : Application, ISettingsHost
     {
         int n = T9Engine.UseCount;
         int q = QuickStore.Count;
-        if (n == 0 && q == 0)
+        // 【2.4.20】只配了双拼键位、还没攒下习惯/快捷, 也算"有东西可导出" ——
+        // 不然换机器时那份最费事配的键位永远导不出来。
+        int sp = InputCore.SpBinds == null ? 0
+            : InputCore.SpBinds.Skip(1).Count(x => !string.IsNullOrEmpty(x));
+        if (n == 0 && q == 0 && sp == 0)
         {
-            Log("导出: 没什么可导出的(习惯 0 条, 快捷 0 条)");
+            Log("导出: 没什么可导出的(习惯 0 条, 快捷 0 条, 双拼键位 0 颗)");
             _win.ShowHint("没有可导出的数据");
             return;
         }
@@ -978,7 +1085,7 @@ public partial class App : Application, ISettingsHost
 
         if (Config.ExportAll(path, T9Engine.DumpUse(), T9Engine.DumpLast(), QuickStore.Slots))
         {
-            Log($"导出: 习惯 {n} 条 + 快捷 {q} 条 -> {path}");
+            Log($"导出: 习惯 {n} 条 + 快捷 {q} 条 + 双拼键位 {sp} 颗 -> {path}");
             _win.ShowHint("导出成功");
         }
         else
@@ -1000,10 +1107,13 @@ public partial class App : Application, ISettingsHost
     /// </summary>
     public void ImportUse()
     {
-        // ① 已经有数据就不让导 —— 这台机器上学着的、设好的, 不能被一份文件搅了
-        if (T9Engine.UseCount > 0 || QuickStore.Count > 0)
+        // ① 已经有**任何**数据就不让导 —— 习惯、快捷、双拼键位都算
+        // (2.4.21 用户拍板: 已有任何数据都报错提示), 怕把现有的搞乱。
+        int spHave = InputCore.SpBinds == null ? 0
+            : InputCore.SpBinds.Skip(1).Count(x => !string.IsNullOrEmpty(x));
+        if (T9Engine.UseCount > 0 || QuickStore.Count > 0 || spHave > 0)
         {
-            Log($"导入: 拦下了(已有习惯 {T9Engine.UseCount} 条 / 快捷 {QuickStore.Count} 条)");
+            Log($"导入: 拦下了(已有习惯 {T9Engine.UseCount} 条 / 快捷 {QuickStore.Count} 条 / 双拼键位 {spHave} 颗)");
             _win.ShowHint("已有数据无法导入");
             return;
         }
@@ -1039,9 +1149,18 @@ public partial class App : Application, ISettingsHost
         // ⑤ 并进来 + 落盘(合并不是覆盖: 两边都打过的词留次数多的那一次)
         int changed = T9Engine.MergeUse(data);
         int added = QuickStore.Merge(quick);      // 重复的不加, 新来的不抢 1~9
+        // 【2.4.20】备份里那段双拼键位也并回来。老备份没有这一段时 spb 是空串,
+        // 本机现配的键位一点不动 —— 不会把好不容易配好的 9 颗键清空。
+        string spb = Config.ReadSpBindsFrom(hit);
+        if (spb.Length > 0)
+        {
+            InputCore.SpBinds = Shuangpin.Decode(spb);
+            Config.SaveSpBinds(InputCore.SpBinds);
+        }
         Config.ClearBroken();                     // 这份数据归我们管了, 不用再当坏文件留着
         SaveUse();                                // 习惯那边写盘(快捷在 Merge 里已经存了)
-        Log($"导入: 习惯 {data.Count} 条(变动 {changed}) + 快捷新增 {added} 条 <- {hit}");
+        Log($"导入: 习惯 {data.Count} 条(变动 {changed}) + 快捷新增 {added} 条"
+            + (spb.Length > 0 ? " + 双拼键位" : "") + " <- " + hit);
         _win.RefreshSettings();
         _win.ShowHint("成功导入");
     }

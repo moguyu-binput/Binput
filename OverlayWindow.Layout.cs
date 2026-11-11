@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -262,6 +262,20 @@ public partial class OverlayWindow
         // 到这一刻每颗键才有真正的尺寸 —— 圆形那一档要按短边算圆角, 必须量得到。
         // 换形状 / 换主题 / 换布局之后都靠这一句把新圆角刷上去。
         ApplyKeyShape();
+        // 轮盘那一档: 版面定下来之后才知道圆盘多大, 这时候重画九瓣扇环。
+        // 挂在 Settle 里是因为它是所有"改完布局"的收尾(换形状 / 换主题 /
+        // 切方阵↔轮盘 / 缩放窗口都走这里), 漏一处就会留下旧尺寸的形状。
+        RefreshWheel();
+        SyncDisk();
+        // 【宽度改完必须先落一次版, 再定位】SyncDisk 会把窗口宽 726<->1080,
+        // 而 OverPanel / 旧脸照片(LayouteVeil) 都是**相对窗口居中**: 宽度一改,
+        // 它们的目标位置就差 (1080-726)/2 = 177px。以前这里直接调
+        // PositionBottomCenter —— 定位按新宽度先把窗口 Left 补偿了一步,
+        // 布局却要等下一帧 SizeChanged 才把居中元素挪过去, 于是中间那一帧
+        // 整块界面(慢放里最明显的是旧脸照片)突然往左/往右闪 177px 再弹回,
+        // 方向随切换方向反。先 UpdateLayout 让所有居中元素落到新位置,
+        // 再算 Left, 两边同帧对齐, 就没有这一跳了。
+        UpdateLayout();
         PositionBottomCenter();
     }
 

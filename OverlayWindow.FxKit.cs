@@ -387,4 +387,10 @@ public partial class OverlayWindow
         protected override Freezable CreateInstanceCore() => new NoteEase();
     }
 
+    /// <summary>
+    /// 九键"浮起 + 冲过头"那一瞬的最大缩放倍率。FxKit 是私有的,
+    /// 轮盘几何(SlotPanel)要按它反推扇环外沿, 免得键弹出时鼓到圆盘外面。
+    /// </summary>
+    public static double KeyPopReach => FxKit.ScaleTile * FxKit.PopOver;
+
 }

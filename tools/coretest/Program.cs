@@ -1,4 +1,4 @@
-using Binput;
+﻿using Binput;
 
 /// <summary>
 /// 无头驱动 InputCore: 直接喂 PadState, 不走手柄也不走键盘钩子。
@@ -169,6 +169,8 @@ static class Program
         Case26_HeadCoverage();
         Case27_LiveFeedback();
         Case28_NumLayerFx();
+        Case40_WheelFxDir();
+        Case41_Shuangpin();
         Case29_SlideStickRecenter();
         Case30_MineIsThisSplit();
         Case31_WhoSentMoreRanksFirst();
@@ -2262,6 +2264,187 @@ static class Program
     }
 
     /// <summary>一个字母 -> 它在九键上是几号键(给上面判断"最后一块是不是完整音节"用)。</summary>
+
+    /// <summary>换屏方向: 从网格退回一律 -1(旧页往右走), 进网格一律 +1。</summary>
+    static void Case40_WheelFxDir()
+    {
+        var root = new ScreenFace(Layout.CN9, false, false, false, false, false, 0, 0, false);
+        var grid = new ScreenFace(Layout.CN9, false, false, false, true, true, 0, 5, false);
+        var punct9 = new ScreenFace(Layout.CN9, true, false, false, false, false, 0, 0, false);
+        var cat1 = new ScreenFace(Layout.CN9, false, false, false, true, true, 1, 5, false);
+        Check("进标点网格 = 往里(+1)", ScreenId.DirTo(root, grid).ToString(), "1");
+        Check("从更多标点退回九键标点面 = 往回(-1)", ScreenId.DirTo(grid, punct9).ToString(), "-1");
+        Check("从更多标点直接退回字母九键 = 往回(-1)", ScreenId.DirTo(grid, root).ToString(), "-1");
+        Check("标点网格里往下一类 = +1", ScreenId.DirTo(grid, cat1).ToString(), "1");
+        Check("标点网格里往回一类 = -1", ScreenId.DirTo(cat1, grid).ToString(), "-1");
+        Console.WriteLine();
+    }
+
+
+    /// <summary>双拼: 清单 / 存档 / 互斥 / 解析 / ü 归一 / 滑行中心键规则。</summary>
+    static void Case41_Shuangpin()
+    {
+        Check("声母含零声母 24 项", Shuangpin.Initials.Length.ToString(), "24");
+        Check("韵母 35 项", Shuangpin.Finals.Length.ToString(), "35");
+        Check("可分配 59 项", Shuangpin.All.Length.ToString(), "59");
+        Check("零声母写成中文", Shuangpin.ZERO, "零声母");
+        Check("零声母显示成三角 △", Shuangpin.ShortOf(Shuangpin.ZERO), "△");
+        Check("零声母排最前(特殊项)", Shuangpin.All[0], Shuangpin.ZERO);
+        Check("声母字典序 b c ch d", string.Join(" ", Shuangpin.All.Skip(1).Take(4)), "b c ch d");
+        CheckTrue("韵母同首字母短的在前: an < ang",
+                  Array.IndexOf(Shuangpin.All, "an") < Array.IndexOf(Shuangpin.All, "ang"));
+        CheckTrue("韵母同首字母短的在前: ai < ang",
+                  Array.IndexOf(Shuangpin.All, "ai") < Array.IndexOf(Shuangpin.All, "ang"));
+        CheckTrue("旧存档 ○ 兼容成零声母",
+                  Shuangpin.Has(Shuangpin.Decode("○,b"), 1, Shuangpin.ZERO));
+
+        // 键面: 短项在前、长项在后, 一行挤满再换行; 行数 / 行宽按布局给
+        var kl = Shuangpin.Empty();
+        foreach (var x in new[] { "b", "p", "m", "an", "ai", "uang", "iang", Shuangpin.ZERO })
+            Shuangpin.Toggle(kl, 2, x);
+        var ln = Shuangpin.KeyLines(kl, 2);
+        Check("键面默认三行(旧接口)", ln.Length.ToString(), "3");
+        CheckTrue("零声母键面写 △", ln.Any(s => s.Contains(Shuangpin.ZERO_MARK)));
+        CheckTrue("键面不出现「零声母」三个字", ln.All(s => !s.Contains("零声母")));
+        int nOnFace = string.Join(" ", ln).Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        Check("八项全在键面上(不丢项)", nOnFace.ToString(), "8");
+        var many = Shuangpin.Empty();
+        foreach (var x in new[] { "b", "p", "m", "f", "d", "t", "n", "l", "g" }) Shuangpin.Toggle(many, 3, x);
+        CheckTrue("一行放不下会换行, 不硬塞", Shuangpin.KeyLines(many, 3)[0].Split(' ').Length < 9);
+        Check("方阵六行能把 9 项全摆下",
+              string.Join(" ", Shuangpin.KeyLines(many, 3, 6, 17))
+                  .Split(' ', StringSplitOptions.RemoveEmptyEntries).Length.ToString(), "9");
+        // 轮盘按瓣形给不同规格: 上下瓣竖长(行多), 左右瓣横宽(每行字多)
+        Check("方阵键面给 6 行", Shuangpin.KeyFaceSpec(false, 2).rows.ToString(), "6");
+        CheckTrue("轮盘上下瓣比左右瓣行数多",
+                  Shuangpin.KeyFaceSpec(true, 2).rows > Shuangpin.KeyFaceSpec(true, 4).rows);
+        CheckTrue("轮盘左右瓣比上下瓣每行宽",
+                  Shuangpin.KeyFaceSpec(true, 4).cap > Shuangpin.KeyFaceSpec(true, 2).cap);
+        CheckTrue("中心圆最收", Shuangpin.KeyFaceSpec(true, 5).cap
+                                 < Shuangpin.KeyFaceSpec(true, 4).cap);
+
+        // 拼音行: 零声母只是"没有声母"的标记, 不该作为一个中文词蹦出来
+        var zt = Shuangpin.Empty();
+        Shuangpin.Toggle(zt, 1, Shuangpin.ZERO);
+        Shuangpin.Toggle(zt, 1, "b");
+        var tail = Shuangpin.SegsOf("1", zt);
+        CheckTrue("落单反馈列了真声母 b", tail.Any(a => a.Contains("b")));
+        CheckTrue("落单反馈不出现「零声母」三个字",
+                  tail.All(a => a.All(s => !s.Contains("零声母"))));
+        var zonly = Shuangpin.Empty();
+        Shuangpin.Toggle(zonly, 1, Shuangpin.ZERO);
+        var only = Shuangpin.SegsOf("1", zonly);
+        CheckTrue("只有零声母时退化成 △ 单符号(仍有反馈)",
+                  only.Count > 0 && only.All(a => a.Length == 1 && a[0] == Shuangpin.ZERO_MARK));
+
+        var b = Shuangpin.Empty();
+        Check("默认 9 颗键全空", Enumerable.Range(1, 9).All(k => Shuangpin.CountOf(b, k) == 0) ? "ok" : "bad", "ok");
+        Shuangpin.Toggle(b, 2, "b");
+        Shuangpin.Toggle(b, 2, "zh");
+        Shuangpin.Toggle(b, 3, "b");                 // 别的键不许抢
+        Check("互斥: b 只在键 2", Shuangpin.OwnerOf(b, "b").ToString(), "2");
+        Check("互斥: 键 3 没绑上", Shuangpin.Has(b, 3, "b") ? "bad" : "ok", "ok");
+        var rt = Shuangpin.Decode(Shuangpin.Encode(b));
+        Check("存档往返", Shuangpin.Has(rt, 2, "b") && Shuangpin.Has(rt, 2, "zh") ? "ok" : "bad", "ok");
+        Shuangpin.Toggle(b, 2, "b");
+        Check("再点一下取消", Shuangpin.Has(b, 2, "b") ? "bad" : "ok", "ok");
+
+        Check("全空: 两键打不出字", Shuangpin.SegsOf("23", Shuangpin.Empty()).Count.ToString(), "0");
+
+        var sp = Shuangpin.Empty();
+        foreach (var x in new[] { "b", "p", "m", Shuangpin.ZERO }) Shuangpin.Toggle(sp, 2, x);
+        foreach (var x in new[] { "a", "ai", "ao", "an", "ang" }) Shuangpin.Toggle(sp, 3, x);
+        Shuangpin.Toggle(sp, 4, "ü");
+        Shuangpin.Toggle(sp, 5, "l");
+        Shuangpin.Toggle(sp, 5, "j");
+
+        var seg23 = Shuangpin.SegsOf("23", sp);
+        CheckTrue("2+3 列出多种可能(含 ba / ma)", seg23.Any(a => a.Contains("ba")) && seg23.Any(a => a.Contains("ma")));
+        var seg54 = Shuangpin.SegsOf("54", sp);
+        CheckTrue("ü 归一: l+ü=lv 且 j+ü=ju", seg54.Any(a => a.Contains("lv")) && seg54.Any(a => a.Contains("ju")));
+        CheckTrue("落单一键也有反馈", Shuangpin.SegsOf("2", sp).Count > 0);
+        CheckTrue("两键一音节: 2+3 每条 1 个音节", seg23.All(a => a.Length == 1));
+        var four = Shuangpin.SegsOf("2323", sp);
+        CheckTrue("四键累积成两个音节", four.Count > 0 && four.All(a => a.Length == 2));
+
+        var z = Shuangpin.Empty();
+        Shuangpin.Toggle(z, 1, Shuangpin.ZERO);
+        Shuangpin.Toggle(z, 2, "a");
+        CheckTrue("零声母键 + a = a", Shuangpin.SegsOf("12", z).Any(a => a.Length == 1 && a[0] == "a"));
+
+        // ---- 双拼下的键位 / 滑行中心键规则(用户特别交代) ----
+        bool was = InputCore.SpOn;
+        var bindsWas = InputCore.SpBinds;
+        InputCore.SpOn = true;
+        InputCore.SpBinds = Shuangpin.Empty();
+        var c = new InputCore { Layout = Layout.CN9 };
+        c.Swap15 = true;
+        CheckTrue("双拼: 格子↔数字固定 1..9(绕开 Swap15)",
+                  Enumerable.Range(1, 9).All(i => c.DigitOfCell(i) == i));
+        Check("双拼: 没有快捷格", c.QuickCell.ToString(), "0");
+        string d0 = c.Digits;
+        c.DebugSlideKey(5);                          // 摇杆松手回中
+        Check("滑行回中(中心 5)不输入", c.Digits == d0 ? "ok" : "bad", "ok");
+        c.DebugSlideKey(2);
+        Check("滑行键 2 正常输入", c.Digits.EndsWith("2") ? "ok" : "bad", "ok");
+        InputCore.SpOn = was;
+        InputCore.SpBinds = bindsWas;
+
+        // ---- 2.4.20: 第一个拼音的所有可能性 + 常用拼音记忆 ----
+        var useWas = T9Engine.DumpUse();
+        var lastWas = T9Engine.DumpLast();
+        try
+        {
+            // 第一对能拼出 lao / lai / lan …, 第二对也一堆 —— 28 个名额很容易
+            // 被头两三个首音节吃光(用户报的「打 lao ren 只剩 lai 打头」)。
+            var wide = Shuangpin.Empty();
+            Shuangpin.Toggle(wide, 1, "l");
+            foreach (var x in new[] { "ao", "ai", "an", "ang", "ou", "ei", "u", "i", "a", "e", "o", "in", "ing", "ong", "uan", "uang" })
+                Shuangpin.Toggle(wide, 2, x);
+            Shuangpin.Toggle(wide, 3, "r");
+            foreach (var x in new[] { "en", "eng", "an", "ang", "ao", "ou", "u", "i", "a", "e", "o", "in", "ing", "ong" })
+                Shuangpin.Toggle(wide, 4, x);
+            var g0 = Shuangpin.PairSyllables('1', '2', wide);
+            CheckTrue("双拼: 第一对里确实有 lao", g0.Contains("lao"));
+            var wideSegs = Shuangpin.SegsOf("1234", wide);
+            var heads = wideSegs.Where(a => a.Length == 2).Select(a => a[0]).Distinct().ToList();
+            CheckTrue("双拼: 每个首音节都露一次脸", g0.All(h => heads.Contains(h)));
+            CheckTrue("双拼: lao 在候选里找得到", heads.Contains("lao"));
+
+            // 常发的整词要往前挪(九键早就有, 双拼以前没接 RankOrder)
+            var small = Shuangpin.Empty();
+            Shuangpin.Toggle(small, 1, "l");
+            foreach (var x in new[] { "ao", "ai" }) Shuangpin.Toggle(small, 2, x);
+            Shuangpin.Toggle(small, 3, "r");
+            foreach (var x in new[] { "en", "eng" }) Shuangpin.Toggle(small, 4, x);
+            T9Engine.ClearUse();
+            CheckTrue("双拼: lao'ren 在候选里",
+                      Shuangpin.SegsOf("1234", small).Any(a => a.Length == 2 && a[0] == "lao" && a[1] == "ren"));
+            for (int q = 0; q < 5; q++) T9Engine.BumpUse("lao'ren");
+            Check("双拼: 常发的整词升到第一",
+                  Shuangpin.SegsOf("1234", small)
+                      .FindIndex(a => a.Length == 2 && a[0] == "lao" && a[1] == "ren").ToString(), "0");
+
+            // 单拼音「啊」常发也得靠前(它不是词, 以前一样要翻到后面)
+            T9Engine.ClearUse();
+            var za = Shuangpin.Empty();
+            Shuangpin.Toggle(za, 1, Shuangpin.ZERO);
+            foreach (var x in new[] { "a", "o", "e", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "er" })
+                Shuangpin.Toggle(za, 2, x);
+            CheckTrue("双拼: 单拼音 a 在候选里",
+                      Shuangpin.SegsOf("12", za).Any(a => a.Length == 1 && a[0] == "a"));
+            for (int q = 0; q < 5; q++) T9Engine.BumpUse("a");
+            Check("双拼: 常发的单拼音 a 升到第一",
+                  Shuangpin.SegsOf("12", za).FindIndex(a => a.Length == 1 && a[0] == "a").ToString(), "0");
+        }
+        finally
+        {
+            T9Engine.ClearUse();
+            T9Engine.LoadUse(useWas, lastWas);   // 别把后面几组测试的学习数据搅了
+        }
+        Console.WriteLine();
+    }
+
     static string T9Of(char ch) => T9Engine.ToT9(ch.ToString());
 
 }

@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Binput.csproj" />
+    <!-- 赞助页二维码是内嵌 Resource: 探针也要带一份, 否则 pack:// 读不到会抛未处理异常 -->
+    <Resource Include="..\..\sponsor.png" Link="sponsor.png" />
   </ItemGroup>
 
 </Project>

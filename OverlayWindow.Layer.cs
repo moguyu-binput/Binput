@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -30,7 +30,7 @@ public partial class OverlayWindow
     Border _veil { get => _set.Veil; set => _set.Veil = value; }
     Image _veilImg { get => _set.VeilImg; set => _set.VeilImg = value; }
     bool _setAnim { get => _set.Anim; set => _set.Anim = value; }
-    Border _setCellCur { get => _set.Cur; set => _set.Cur = value; }
+    FrameworkElement _setCellCur { get => _set.Cur; set => _set.Cur = value; }
     bool _setDown { get => _set.Down; set => _set.Down = value; }
     bool _setStickNav { get => _set.StickNav; set => _set.StickNav = value; }
 
@@ -56,7 +56,7 @@ public partial class OverlayWindow
 
     // 两个版本: 打法完全一样(九键只解拼音发给系统输入法, 26 键只出纯英文),
     // 区别只有"打出来的字先去哪儿"。
-    Grid _setGrid => _set.Grid;                     // 现在这一页那个 3×n 的格子容器
+    Panel _setGrid => _set.Grid;                    // 现在这一页的格子容器(方阵 Grid / 轮盘 SlotPanel)
 
     /// <summary>某一摞现在最上面那一层。</summary>
     static SetPage TopOf(LayerHost h) => h.Top;
@@ -77,8 +77,9 @@ public partial class OverlayWindow
     static SetCell Cell(string title, string note = "", Action act = null,
                         Func<SetPage> child = null, Func<string> tip = null,
                         Func<bool> on = null, Func<bool> off = null,
-                        Func<string> corner = null) =>
-        SetNav.Cell(title, note, act, child, tip, on, off, corner);
+                        Func<string> corner = null, Func<object> custom = null,
+                        Action longAct = null) =>
+        SetNav.Cell(title, note, act, child, tip, on, off, corner, custom, longAct);
 
     // ---------- 各层 ----------
     // 每一层就是"一句话标题 + 一堆格子"。格子要么当场把事办了(Act),
@@ -230,6 +231,24 @@ public partial class OverlayWindow
     /// <param name="home">进页后光标停哪格, -1 = 交给 <see cref="EntrySlot"/> 挑。</param>
     /// <param name="dir">这一场往哪边走: +1 = 往里钻一层, -1 = 退回上一层。
     /// 演"扑克牌"那套要拿它定转向 —— 进去和退出来必须是相反的。</param>
+    /// <summary>
+    /// 大布局(方阵 ↔ 轮盘)换过之后, 把设置 / 窗口F 那一摞按**新布局**整个重搭一遍。
+    /// 只重画内容不够 —— 容器类型都换了(SlotPanel ↔ Grid), 必须走 ShowPage。
+    /// </summary>
+    void RebuildLayers()
+    {
+        foreach (var h in new[] { _set, _qk })
+        {
+            if (h == null || h.Count == 0 || h.Stage == null) continue;
+            // 这里**照旧不演换页动画**: 换页动画是"往里钻一层"的位移+缩放,
+            // 用在"整套布局变形"上语义不对, 还会锁住操作 180ms、跟窗口宽度
+            // 从 726 跳到 1080 的那一帧打架。顺滑交给 PadLayout setter 里那次
+            // 整窗淡入(重建同步做完、再从 0 亮起来), 把硬切藏进透明帧。
+            ShowPage(h, false, -1, 1);
+            ClipVeil(h);                    // 毛玻璃的裁剪形状也跟着换
+        }
+    }
+
     void ShowPage(LayerHost h, bool animate, int home, int dir)
     {
         ResetCellScale(h);
@@ -263,6 +282,8 @@ public partial class OverlayWindow
         h.Grid = null;
         h.Boxes = new List<Border>();
         h.Hosts = new List<FrameworkElement>();
+        h.Wheels = new List<WheelKey>();
+        h.Blank = null;
     }
 
     /// <summary>
@@ -287,7 +308,10 @@ public partial class OverlayWindow
         var grid = h.Grid;
         grid.Children.Clear();
         var boxes = new List<Border>();
+        var wheels = new List<WheelKey>();
         var hosts = new List<FrameworkElement>();
+        h.Blank = null;
+        bool wheel = PadLayout == PadLayout.Wheel;
         int slots = SlotsOf(page);
         for (int i = 0; i < slots; i++)
         {
@@ -308,7 +332,35 @@ public partial class OverlayWindow
                 Tag = LIFT_HOST,      // CellPop 抬 Z 序时要连它一起抬(见 LiftZ)
             };
             host.Children.Add(b);
-            if (grid is Grid g)
+            if (wheel)
+            {
+                // 轮盘: 方块格整颗收起, 换成一等公民的扇环键, 文字原样搬过去。
+                // 第 i 项占的扇区要跳过中间那颗 5(它是空白圆):
+                // 1..4 -> 键 1..4, 5..8 -> 键 6..9。和 SetNav.StickSlot 同一张表。
+                // 绑定数字页(WheelKeep9)是例外: 九个数字都要, 中心那颗圆就是 5。
+                // 第 i 项占哪一颗键, 统一问 SetNav.WheelKeyOf:
+                // 声明了 WheelCenter 的页, 那一项占 5(中心圆), 后面的依次错开。
+                // 以前这里和勾号那处各写一份算式, 中心圆一放按键就会对不上。
+                int key = SetNav.WheelKeyOf(page, i);
+                var t = SetNav.TileOf(page, i);
+                bool big = page.WheelSolo || (t.Rows >= 3 && t.Cols >= 3);  // 「关于」整页一颗大圆
+                int[] ss = big ? new[] { key }
+                    : i == page.WheelLong || t.Cols >= 3           // 789 那种整行长键 -> 长扇环
+                        ? (t.Row == 0 ? new[] { 1, 2, 3 } : t.Row == 2 ? new[] { 7, 8, 9 } : new[] { 4, 5, 6 })
+                        : new[] { key };
+                // 长扇环横跨下半圈, 后面那几个 empty 扇环会压在它两翼上 ——
+                // 不抬层的话看着就只剩中间 45°, 像"长条又没了"。
+                if (i == page.WheelLong || big)
+                    host.SetValue(Panel.ZIndexProperty, 5);
+                var wk = new WheelKey(key);
+                wk.SetShape(ss, big, false);
+                wk.TakeText(b.Child as FrameworkElement);
+                wk.Apply(SET_CARD, SlotPanel.GeomOf(SET_CARD, SET_CARD));
+                host.Children.Insert(0, wk);
+                b.Visibility = Visibility.Collapsed;
+                wheels.Add(wk);
+            }
+            if (grid is Grid)
             {
                 // **摆在哪个矩形里, 摆法表说了算**(见 SetNav.TileOf)。
                 // 普通一格就是 (i/3, i%3) 占 1×1; 合成一块的那些跨几行几列都写在表里,
@@ -322,7 +374,22 @@ public partial class OverlayWindow
             boxes.Add(b);
             hosts.Add(host);
         }
+        if (wheel && !page.WheelKeep9 && page.WheelCenter < 0 && !page.WheelSolo)
+        {
+            // 正中间那颗**空白圆**: 不是设置项、不能选、不写字, 就垫在圆心。
+            // 绑定数字页例外 —— 那儿第 5 格自己就是中心圆(写着 5)。
+            var blank = new WheelKey(5);
+            blank.SetShape(null, false, true);
+            blank.Apply(SET_CARD, SlotPanel.GeomOf(SET_CARD, SET_CARD));
+            blank.ShapeFill = Normal;
+            blank.ShapeStroke = DimEdge;
+            blank.ShapeStrokeThickness = 1;
+            blank.IsHitTestVisible = false;
+            grid.Children.Add(blank);
+            h.Blank = blank;
+        }
         h.Boxes = boxes;
+        h.Wheels = wheels;
         h.Hosts = hosts;
         PaintPanel(h);
         h.Chrome?.Invoke();
@@ -354,6 +421,7 @@ public partial class OverlayWindow
         {
             for (int i = 0; i < pages; i++)
                 ((Ellipse)bar.Children[i]).Fill = i == cur ? Accent : DotIdle;
+            ArcDots(bar);
             return;
         }
         bar.Children.Clear();
@@ -363,6 +431,28 @@ public partial class OverlayWindow
                 Width = 7, Height = 7, Margin = new Thickness(3, 0, 3, 0),
                 Fill = i == cur ? Accent : DotIdle,
             });
+        ArcDots(bar);
+    }
+
+    /// <summary>
+    /// 轮盘下把那排页码点摆成**圆弧状**: 中间那颗留在原位, 越往两边越高,
+    /// 贴着圆盘下缘走。方阵下全部还原成一条直线(不清的话切回来还是弯的)。
+    /// </summary>
+    void ArcDots(StackPanel bar)
+    {
+        bool wheel = PadLayout == PadLayout.Wheel;
+        int n = bar.Children.Count;
+        // 所有页标(设置 / 窗口F / 标点 / 快捷)共用**同一个圆**: 半径取圆盘留白圈。
+        // 以前各用一条固定抛物线, 点多的页和点少的页弯得不一样, 也不贴圆盘边。
+        const double R = 162.0, STEP = 13.0;
+        for (int i = 0; i < n; i++)
+        {
+            var e = (Ellipse)bar.Children[i];
+            if (!wheel) { e.RenderTransform = null; continue; }
+            double x = (i - (n - 1) / 2.0) * STEP;
+            double dy = -(R - Math.Sqrt(Math.Max(0.0, R * R - x * x)));
+            e.RenderTransform = new TranslateTransform(0, dy);
+        }
     }
 
     /// <summary>
@@ -379,7 +469,7 @@ public partial class OverlayWindow
     /// 背景框住", 而九宫格那一面九颗键底下是没有板的。底下也不会有别的东西透出来:
     /// 2.1.3 起场上就只有这一页(见 ShowPage), 窗口F 那更是整套九键都被收掉。
     /// </summary>
-    Border MakePanel(SetPage page, out Grid grid)
+    Border MakePanel(SetPage page, out Panel grid)
     {
         var panel = new Border
         {
@@ -397,13 +487,29 @@ public partial class OverlayWindow
         // 三列 + N 行: 不满九个的层(比如"JKL 位置"只有两格)也占满三行,
         // 卡片不会一会儿高一会儿矮。行数由摆法表推(见下面 SetNav.RowsOf)。
         // 行宽 / 列宽就写"一格 + 左右缝隙", 于是三格一排正好 360, 和九键那块一样大。
-        grid = new Grid
+        // 轮盘: 换成极坐标摆位的 SlotPanel(九格都铺满圆盘, 各自只画自己那一瓣)。
+        // 方阵: 还是原来那个 3×3 Grid, 行列数一个不差。
+        if (PadLayout == PadLayout.Wheel)
+        {
+            var sp = new SlotPanel
+            {
+                Wheel = true,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Width = SET_CARD, Height = SET_CARD,
+            };
+            grid = sp;
+            panel.Child = grid;
+            return panel;
+        }
+        var g = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        grid = g;
         for (int i = 0; i < 3; i++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SET_CELL + SET_GAP * 2) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SET_CELL + SET_GAP * 2) });
         // 行数由摆法表里最深的那一行决定(见 SetNav.RowsOf)。长条**坐在格子里**,
         // 不是挂在格子下面另起一段 —— 它就是"7 8 9 三格合并成的那一格", 于是它和
         // 上面六格共用同一套坐标(第 3 行、横跨三列), 光标挪下去也是一个格子。
@@ -419,10 +525,30 @@ public partial class OverlayWindow
         //  uiprobe 的 SlideLevel 守着它。)
         int rows = Math.Max(3, SetNav.RowsOf(page));
         for (int i = 0; i < rows; i++)
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(SET_CELL + SET_GAP * 2) });
+            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(SET_CELL + SET_GAP * 2) });
 
         panel.Child = grid;
         return panel;
+    }
+
+    /// <summary>
+    /// 轮盘下把「已选中」的小勾牌摆到这一瓣**靠外圈**的那一段。
+    /// <para>按扇区角度沿半径方向推, 八个方向统一处理 —— 上瓣往上、右瓣往右、
+    /// 左下瓣往左下, 不会再压在中心的文字上, 也不会一律挤在右上角。</para>
+    /// </summary>
+    void PlaceBadge(FrameworkElement badge, int key)
+    {
+        double a = SlotPanel.AngleOf(key) * Math.PI / 180.0;
+        var g = SlotPanel.GeomOf(SET_CARD, SET_CARD);
+        // 中心圆(key 5)没有"外圈", 勾号按外圈半径推就飞到圆外去了:
+        // 只推到中心圆自己的边上。其余按键仍推到扇环靠外沿那一段。
+        double d = key == 5
+            ? (g.RCenter - 19) / SlotPanel.TEXT_SCALE
+            : (g.ROut - g.RMid - 12) / SlotPanel.TEXT_SCALE;
+        badge.HorizontalAlignment = HorizontalAlignment.Center;
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        badge.Margin = new Thickness(0);
+        badge.RenderTransform = new TranslateTransform(d * Math.Cos(a), d * Math.Sin(a));
     }
 
     /// <summary>一格。cell 为 null 就是"空位" —— 只留个淡淡的框占位, 不显示也不隐藏:
@@ -534,6 +660,7 @@ public partial class OverlayWindow
             Background = Accent,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
+            // 轮盘下由 PlaceBadge 统一按扇区方向摆到靠外圈那一段。
             Margin = new Thickness(0, 5, 5, 0),
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,          // 别挡住"点这一格"
@@ -549,6 +676,8 @@ public partial class OverlayWindow
             },
         };
         g.Children.Add(badge);
+        if (PadLayout == PadLayout.Wheel)
+            PlaceBadge(badge, SetNav.WheelKeyOf(page, i));
         // 左上角那枚小角标(窗口F 列表层写着 1~9: 这一格是哪个数字键)。
         // 设置页那些格子不写, 就整个收起来。
         var corner = new TextBlock
@@ -590,6 +719,18 @@ public partial class OverlayWindow
         public double FitW, FitH;      // 0 = 不用缩(普通一格)
     }
 
+    /// <summary>轮盘下把 PaintPanel 定好的底色 / 描边抄到那一瓣扇环上(方块格是收着的)。</summary>
+    void SyncCellWheel(WheelKey wk, Border b)
+    {
+        var fill = b.Background;
+        wk.ShapeFill = fill == null || ReferenceEquals(fill, Brushes.Transparent) ? Normal : fill;
+        wk.ShapeStroke = b.BorderBrush;
+        wk.ShapeStrokeThickness = b.BorderThickness.Left;
+        // 【置灰要真灰】轮盘下方块格是收着的, 用户看见的是这一瓣扇环;
+        // 不把透明度抄过来, 置灰格在轮盘下会是正常亮度, 只有方阵看着是灰的。
+        wk.Opacity = b.Opacity;
+    }
+
     void PaintPanel(LayerHost h)
     {
         var page = h.Top;
@@ -597,6 +738,8 @@ public partial class OverlayWindow
         for (int i = 0; i < boxes.Count; i++)
         {
             var b = boxes[i];
+            var wk = PadLayout == PadLayout.Wheel && h.Wheels != null && i < h.Wheels.Count
+                ? h.Wheels[i] : null;
             var vis = b.Tag as CellVis;
             var cell = CellAt(page, i);
             // 【不再有"被压着的层"】2.1.3: 以前 `top` 是"是不是最上面那一层"——
@@ -607,12 +750,14 @@ public partial class OverlayWindow
             // 只决定按 A 干不干活, 不决定它亮不亮。
             if (cell == null)
             {
-                b.BorderBrush = cursor ? ActiveEdge : EmptyEdge;
+                b.BorderBrush = cursor ? ActiveEdge
+                    : (PadLayout == PadLayout.Wheel ? DimEdge : EmptyEdge);
                 b.BorderThickness = new Thickness(cursor ? 2 : 1);
                 // 长条现在是**一格真格子**(带 Custom, 见窗口F 深层), 走下面那条路;
                 // 这儿剩下的就是 4 / 6 那种真空位, 不填底色。
                 b.Background = cursor ? Lit : Brushes.Transparent;
                 b.Opacity = 1;
+                if (wk != null) SyncCellWheel(wk, b);
                 continue;
             }
             bool off = cell.IsOff();
@@ -622,6 +767,10 @@ public partial class OverlayWindow
             b.BorderThickness = new Thickness(cursor ? 2 : 1);
             b.Background = cursor ? Lit : Normal;
             b.Opacity = off ? 0.45 : 1;
+            // 【Custom 格也要抄】789 长条是 QuickBar 造的 Border, 没有 CellVis。
+            // 以前 vis==null 直接 continue, 那一瓣扇环的 Fill 永远是 null ——
+            // 于是只看见搬过来的文字, 「长条不见了」。抄色必须放在 continue 前面。
+            if (wk != null) SyncCellWheel(wk, b);
             if (vis == null) continue;
             if (vis.Title != null)
             {
@@ -651,6 +800,14 @@ public partial class OverlayWindow
             // 跟光标在哪一格没关系 —— 那是另一件事。
             if (vis.Badge != null) vis.Badge.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
+        // 轮盘: 光标回到中心(page.Sel < 0)时, 高亮那颗空白圆 —— 不然"回中"
+        // 会变成"所有格子都不亮", 看着像光标丢了。
+        if (h.Blank != null)
+        {
+            bool home = page.Sel < 0;
+            h.Blank.ShapeFill = home ? Lit : Normal;
+            h.Blank.ShapeStroke = home ? ActiveEdge : DimEdge;
+        }
         // 【不用再挑层】以前只有最上面那一层跟着光标浮/落(底下那些层正被压暗缩小,
         // 哪一格都不该浮起来); 现在场上就这一页, 它就是要浮的那一页。
         SyncCellPop(h, page, boxes);
@@ -663,7 +820,16 @@ public partial class OverlayWindow
     /// </summary>
     void SyncCellPop(LayerHost h, SetPage page, List<Border> boxes)
     {
-        Border hot = page.Sel >= 0 && page.Sel < boxes.Count ? boxes[page.Sel] : null;
+        // 轮盘下方块格是收着的, 动效必须落在那一瓣扇环上 —— 否则等于动了空气,
+        // 看着就是"设置里按钮不会跳了"。
+        bool wheel = PadLayout == PadLayout.Wheel && h.Wheels != null
+                     && page.Sel >= 0 && page.Sel < h.Wheels.Count;
+        // 摇杆回中(中心空白圆)也要"浮一下", 不然中心圆只会换色、不会跳。
+        FrameworkElement hot = page.Sel < 0 && PadLayout == PadLayout.Wheel && h.Blank != null
+            ? h.Blank
+            : (page.Sel >= 0 && page.Sel < boxes.Count
+                ? (wheel ? h.Wheels[page.Sel] : (FrameworkElement)boxes[page.Sel])
+                : null);
         if (ReferenceEquals(hot, h.Cur)) return;
         if (h.Cur != null) CellRest(h.Cur);
         h.Cur = hot;
@@ -828,6 +994,13 @@ public partial class OverlayWindow
             i = HomeSlot(p);
         }
         else return;                                    // 摇杆一直没动: 别碰光标
+        // 轮盘: -1 = 松手回到正中的空白圆。它不是设置项, 不走 Landable,
+        // 但要真的把光标落回去(否则会停在原来那一瓣上, 看着就是"不回中")。
+        if (i == -1 && SetNav.WheelMode)
+        {
+            if (p.Sel != -1) Land(h, p, -1);
+            return;
+        }
         if (i < 0 || i >= SlotsOf(p)) return;           // 这一格不存在(比如本页只有三格)
         if (!Landable(p, i)) return;
         if (i != p.Sel) Land(h, p, i);
@@ -839,6 +1012,37 @@ public partial class OverlayWindow
     /// 比如「版本 → 预输入」是"切成预输入版" + "接着挑收起之后做哪几步"，
     /// 一步到位，不用先按一下生效再按一下进去。
     /// </summary>
+    // ================= 双拼自定义深层: 中心键「长按清除」 =================
+    DateTime _spClearAt = DateTime.MinValue;
+    bool _spClearFired;
+    const int SP_CLEAR_HOLD_MS = 500;
+
+    /// <summary>
+    /// 中心那颗「长按清除」的长按计时。由 Render 每帧问一次(它是唯一权威):
+    /// 按住 A 满 500ms 才动手; 松手 / 换页 / 光标挪走 / 退出设置都把计时归零。
+    /// <para>【为什么不放 InputCore】core 不该知道设置页哪一格是什么; 而且按下沿
+    /// 那一下 A 已经由 SettingsPick 消费掉了(中心格 Act 为空, 短按什么都不干),
+    /// 这里只补"按住了多久"这一件事, 两边不打架。</para>
+    /// </summary>
+    void TickSpClear(InputCore c)
+    {
+        bool held = c.Settings && !_setAnim && _set.Count > 0
+                    && (c.HeldMask & GamepadInput.A) != 0;
+        var p = held ? _set.Top : null;
+        var cell = p == null ? null : CellAt(p, p.Sel);
+        if (cell?.LongAct == null)
+        {
+            _spClearAt = DateTime.MinValue;
+            _spClearFired = false;
+            return;
+        }
+        if (_spClearFired) return;                       // 一次按下只清一次
+        if (_spClearAt == DateTime.MinValue) { _spClearAt = DateTime.Now; return; }
+        if ((DateTime.Now - _spClearAt).TotalMilliseconds < SP_CLEAR_HOLD_MS) return;
+        _spClearFired = true;
+        cell.LongAct();
+    }
+
     public void SettingsActivate() => LayerActivate(_set, RefreshSettings);
 
     /// <summary>
@@ -1024,13 +1228,21 @@ public partial class OverlayWindow
         ClipVeil(h);
     }
 
-    /// <summary>把毛玻璃裁成卡片那个圆角矩形(尺寸就按卡片自己的来)。</summary>
+    /// <summary>把毛玻璃裁成卡片那个形状: 方阵按圆角矩形, 轮盘按**正圆**。
+    /// 轮盘下还裁成圆角矩形的话, 进 / 出深层那 180 毫秒会闪一下方背景。</summary>
     void ClipVeil(LayerHost h)
     {
         if (h.Veil == null) return;
         double w = h.Veil.ActualWidth > 1 ? h.Veil.ActualWidth : SET_CARD;
         double hh = h.Veil.ActualHeight > 1 ? h.Veil.ActualHeight : SET_CARD;
-        h.Veil.Clip = new RectangleGeometry(new Rect(0, 0, w, hh), SET_PANEL_R, SET_PANEL_R);
+        if (PadLayout == PadLayout.Wheel)
+        {
+            // 和 BackDisk / WheelShell 同一个直径, 居中 —— 照片被裁成同一个圆。
+            double d = Math.Min(KEY9_BOX, Math.Min(w, hh));
+            h.Veil.Clip = new EllipseGeometry(new Rect((w - d) / 2, (hh - d) / 2, d, d));
+        }
+        else
+            h.Veil.Clip = new RectangleGeometry(new Rect(0, 0, w, hh), SET_PANEL_R, SET_PANEL_R);
     }
 
     /// <summary>
@@ -1042,7 +1254,16 @@ public partial class OverlayWindow
     BitmapSource Snapshot(LayerHost h)
     {
         if (h.Stage == null) return null;
-        return ShotPage(h.Stage, h.Veil);
+        // 同理: 背面那颗圆盘(BackDisk)也和舞台区域重合, 会被整窗拍照一起收进
+        // 旧页照片。拍照这一瞬藏掉, 换页时背景才是钉住的那一颗。
+        bool hide = PadLayout == PadLayout.Wheel;
+        var was = BackDisk?.Visibility;
+        if (hide && BackDisk != null) BackDisk.Visibility = Visibility.Collapsed;
+        try { return ShotPage(h.Stage, h.Veil); }
+        finally
+        {
+            if (hide && BackDisk != null && was != null) BackDisk.Visibility = was.Value;
+        }
     }
 
     /// <summary>

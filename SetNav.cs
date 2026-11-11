@@ -1,4 +1,4 @@
-namespace Binput;
+﻿namespace Binput;
 
 // ================= 设置页: 一层里"哪几格、摆在哪个位置、光标停哪儿" =================
 //
@@ -74,6 +74,12 @@ public sealed class SetCell
     /// </summary>
     public Func<string> Corner;
     public Action Act;                         // 按 A 就干这件事
+    /// <summary>
+    /// **按住 A 半秒**才干这件事(短按不认)。只给「长按清除」这类破坏性操作用:
+    /// 摇杆松手回中落的正是中心那颗键, 要是短按一下就清空整颗键,
+    /// 手一抖辛苦配好的键位就没了。
+    /// </summary>
+    public Action LongAct;
     public Func<SetPage> Child;                // 还有下一层: 按 A 浮出它
     /// <summary>
     /// 这一格摆的是**自己造的控件**(见窗口F 底下那条长条), 不是标准的格子。
@@ -114,6 +120,24 @@ public sealed class SetPage
     public List<SetCell> Cells = new();
     public int Page;                           // 第几页(九个一页)
     public int Sel;                            // 这一页里选中哪一格(0..8)
+    /// <summary>
+    /// 轮盘下**中心那颗圆也要放东西**的例外页(窗口 F 的「绑定数字」层)。
+    /// 那一页九个数字一个都不能少, 所以不跳过中心、一页仍放九个。
+    /// </summary>
+    public bool WheelKeep9;
+    /// <summary>
+    /// 轮盘下**中心那颗圆也要放东西**的例外页。设了它, 这一页就有 9 个位置
+    /// (外圈 8 瓣 + 中心圆), 第 <c>WheelCenter</c> 项摆在中心圆上。
+    /// <para>【2.5.0】中心圆并不是"不能放按键": 之前一律留空白只是照着
+    /// "它是圆心"这个审美来的默认, 方阵下摆在正中间(数字 5)的那些按键
+    /// 在轮盘下就被挤到右边去了。现在哪一页需要, 显式设这一项即可 ——
+    /// 两键 / 四键那些**特意要求中心留空**的页保持 -1, 别动。</para>
+    /// </summary>
+    public int WheelCenter = -1;
+    /// <summary>轮盘下整页只画**一颗大圆**(「关于」页), 文字写在圆心。</summary>
+    public bool WheelSolo;
+    /// <summary>轮盘下哪一项是「789 合成的长扇环」(-1 = 没有)。显式标, 不靠摆法表猜。</summary>
+    public int WheelLong = -1;
 
     /// <summary>算好的摆法(见 <see cref="SetNav.TilesOf"/>)。格子表一变就得作废。</summary>
     internal List<Span> Tiles;
@@ -124,6 +148,13 @@ public sealed class SetPage
 
 public static class SetNav
 {
+    /// <summary>
+    /// 轮盘布局: 中心那颗圆是空白的, 一页只放 8 项, 多出来的翻页。
+    /// <para>静态开关由 App 在切大布局时设; 默认 false —— 方阵的分页和所有
+    /// 纯逻辑探针里的断言一个数都不变。</para>
+    /// </summary>
+    public static bool WheelMode;
+
     /// <summary>没给 Layout 时, 正文(上面那几行九宫格)一共有几个位置。</summary>
     static int BodyOf(SetPage p) => p.Nine ? Math.Max(1, p.Rows) * 3
                                            : ((p.Cells.Count + 2) / 3) * 3;
@@ -148,6 +179,19 @@ public static class SetNav
         return list;
     }
 
+    /// <summary>
+    /// 轮盘下第 i 项落在**哪一颗键**(1..9, 5 = 中心圆)。搭面板画扇环和
+    /// 摆选中勾号都用它, 免得两处各写一份映射、WheelCenter 一开就对不上。
+    /// <para>声明了 <see cref="SetPage.WheelCenter"/> 的页: 那一项占 5(中心圆),
+    /// 后面的项依次往后错一格; 没声明的页: 跳过中心, 1..4 / 6..9 铺外圈。</para>
+    /// </summary>
+    public static int WheelKeyOf(SetPage p, int i)
+    {
+        if (p.WheelCenter == i) return 5;
+        int order = p.WheelCenter >= 0 && i > p.WheelCenter ? i - 1 : i;
+        return p.WheelKeep9 || order < 4 ? order + 1 : order + 2;
+    }
+
     /// <summary>第 slot 号位置占的那一块。越界就当普通一格(调用方都先看过 SlotsOf)。</summary>
     public static Span TileOf(SetPage p, int slot)
     {
@@ -155,8 +199,20 @@ public static class SetNav
         return slot >= 0 && slot < t.Count ? t[slot] : new Span(slot / 3, slot % 3);
     }
 
-    /// <summary>这一层有几个位置(一格 = 一个位置, 合起来的几格也算一个)。</summary>
-    public static int SlotsOf(SetPage p) => TilesOf(p).Count;
+    /// <summary>这一层有几个位置(一格 = 一个位置, 合起来的几格也算一个)。
+    /// 轮盘下中心空出来, 一页就只放 8 项(摆法表本身仍是 9 个, 方阵要用)。</summary>
+    public static int SlotsOf(SetPage p)
+    {
+        if (!WheelMode) return TilesOf(p).Count;
+        if (p.WheelSolo) return 1;                  // 关于: 整页就一颗大圆
+        if (p.WheelKeep9) return 9;                 // 绑数字: 九个数字一个不少
+        // 带长条的页严格按摆法表给几格画几格: 长条是**最后一项**, 后面不再补
+        // 空扇环压在它两翼上(补了就只剩中间一瓣, 看着像长条没了)。
+        if (p.WheelLong >= 0) return TilesOf(p).Count;
+        // 轮盘恒画满外圈 8 瓣; 指定中心项的页再多算中心那一格(共 9)。
+        // 摆法表给几项都好, 剩下的位置一律画成"能停能亮的空按键"。
+        return p.WheelCenter >= 0 ? 9 : 8;
+    }
 
     /// <summary>这一层一共几行(摆法表里最深的那一行决定)。</summary>
     public static int RowsOf(SetPage p)
@@ -192,14 +248,48 @@ public static class SetNav
     public static int StickSlot(SetPage p, int n)
     {
         if (n < 0 || n > 8) return -1;
-        int i = SlotAt(p, n / 3, n % 3);
-        return i >= 0 && i < SlotsOf(p) ? i : -1;
+        if (WheelMode && p.WheelSolo) return 0;     // 大圆页: 推哪儿都是这一格
+        // 789 合成的长扇环横跨底行三个扇区: 摇杆推到 7 / 8 / 9 任意一瓣
+        // 都该选中同一条。以前按"跳过中心压成 0..7"映射, 长条页只有 7 项,
+        // 8 / 9 算出来越界返回 -1, 表现就是"只有推到 7 才选得中"。
+        if (WheelMode && p.WheelLong >= 0 && n / 3 == RowOf(p, p.WheelLong))
+            return p.WheelLong;
+        if (WheelMode && !p.WheelKeep9)
+        {
+            // 摇杆给的是 1..9 的扇区号(见 InputCore.PointToWheel)。
+            // 5 是中心空白圆, 谁也不选; 其余 8 个扇区按顺时针压成 0..7。
+            int key = n + 1;
+            if (key == 5) return p.WheelCenter >= 0 ? p.WheelCenter : -1;
+            int i = key < 5 ? key - 1 : key - 2;
+            if (p.WheelCenter >= 0 && i >= p.WheelCenter) i++;
+            return i >= 0 && i < SlotsOf(p) ? i : -1;
+        }
+        int j = SlotAt(p, n / 3, n % 3);
+        return j >= 0 && j < SlotsOf(p) ? j : -1;
+    }
+
+    /// <summary>
+    /// 这一层要真摆出来的项。轮盘下**去掉 null 空位** —— 设置首页第 5 格在方阵里
+    /// 是特意留的 null(占正中), 而轮盘的正中本来就是那颗空白圆了, 再留一个占位
+    /// 就会占掉右边(6)那格、把最后一项(唤醒键)挤到第二页。
+    /// </summary>
+    static List<SetCell> Items(SetPage p)
+    {
+        if (!WheelMode) return p.Cells;
+        // 首页(Nine=false)的 null 是方阵正中占位, 轮盘中心本来就空, 过滤掉。
+        // 深层页(Nine=true, 有摆法表)的 null 是**一格**, 位置不能塌 ——
+        // 塌了底下那条 7/8/9 长条就会跑到前面某一格去。
+        if (p.Nine) return p.Cells;
+        var l = new List<SetCell>(p.Cells.Count);
+        foreach (var c in p.Cells) if (c != null) l.Add(c);
+        return l;
     }
 
     public static int PagesOf(SetPage p)
     {
         int per = SlotsOf(p);
-        return per <= 0 ? 1 : Math.Max(1, (p.Cells.Count + per - 1) / per);
+        var cs = Items(p);
+        return per <= 0 ? 1 : Math.Max(1, (cs.Count + per - 1) / per);
     }
 
     public static int BaseOf(SetPage p) => p.Page * SlotsOf(p);
@@ -207,23 +297,25 @@ public static class SetNav
     /// <summary>本页第 i 格对应的是哪一个格子(越界或空位返回 null)。</summary>
     public static SetCell CellAt(SetPage p, int i)
     {
+        // i = -1 是轮盘下的"中心空白圆"(回中落点), 它不是设置项。
+        // 不拦的话 BaseOf-1 会取到**上一页最后一项**, 按 A 就莫名其妙生效了。
+        if (i < 0 || i >= SlotsOf(p)) return null;
+        var cs = Items(p);
         int k = BaseOf(p) + i;
-        return k >= 0 && k < p.Cells.Count ? p.Cells[k] : null;
+        return k >= 0 && k < cs.Count ? cs[k] : null;
     }
 
     /// <summary>
-    /// 光标能不能停在这一格。**空位也算能停** —— 不满九个的时候, 中间那格常常是空的,
-    /// 而摇杆松手回中落的就是正中那格; 空位不能停的话"回中"就没了着落,
-    /// 手一松光标还赖在原来那格上。空位只是"按 A 没反应", 位置和照样高亮跟
-    /// 有内容的一模一样(见 PaintPanel 里 cell == null 那一路)。
-    /// 真正不能停的只有"这一档现在用不上"那种被置灰的格子(IsOff)。
+    /// 光标能不能停在这一格。**空位、置灰位都算能停**。
+    /// <para>【2.4.18 改】以前置灰格(IsOff)直接判不能停, 于是那些格子连高亮、
+    /// 浮起来、按下去缩一下都没有, 看着像整块按键被钉死了(用户报过)。现在把
+    /// 两件事分开: **灰只表示"按 A 没作用", 不表示"光标不许来"** —— 光标照样
+    /// 移上去、照样亮、照样有点击动效; 点了不生效由 LayerActivate 里
+    /// <c>cell.IsOff()</c> 那道闸门负责。</para>
+    /// <para>空位同理: 摇杆松手回中落的就是正中那格, 它不能停的话"回中"就没了着落。</para>
     /// </summary>
-    public static bool Landable(SetPage p, int i)
-    {
-        if (i < 0 || i >= SlotsOf(p)) return false;
-        var c = CellAt(p, i);
-        return c == null || !c.IsOff();
-    }
+    public static bool Landable(SetPage p, int i) =>
+        i >= 0 && i < SlotsOf(p);
 
     public static int FirstLandable(SetPage p)
     {
@@ -240,6 +332,12 @@ public static class SetNav
     /// </summary>
     public static int HomeSlot(SetPage p)
     {
+        // 轮盘: 正中是那颗**空白圆**, 不属于任何设置项 —— 用 -1 表示"落在中心"。
+        // 不这么改的话会按 3×3 的中行中列算到 index 4(右边那格), 表现就是
+        // "松手不回中 / 右边那格老被占着, 多出来的还跑到下一页"。
+        if (WheelMode && p.WheelSolo) return 0;
+        if (WheelMode && !p.WheelKeep9)
+            return p.WheelCenter >= 0 ? p.WheelCenter : -1;
         int slots = SlotsOf(p);
         // 就一格(比如「关于」那一整块): 正中就是它, 也挪不动。
         if (slots <= 1) return 0;
@@ -255,15 +353,16 @@ public static class SetNav
         int midRow = (rows - 1) / 2, midCol = 1;
         int mid = SlotAt(p, midRow, midCol);
         if (mid < 0) mid = slots - 1;
-        // 正中那格**能停**就停正中: 上面那格有东西自然最好, 是空位也照样停 ——
-        // 空位只是"按 A 没反应", 位置和高亮跟有内容的一模一样(见 Landable)。
+        // 正中那格**能停**就停正中: 有东西自然最好, 空位 / 置灰位也照样停 ——
+        // 它们只是"按 A 没反应", 位置和高亮跟有内容的一模一样(见 Landable)。
         // **这里以前多要了一个 CellAt != null**: 于是只有两格、四格这种"正中
         // 正好是空位"的层, 第一步判不中, 落到下面"找离正中最近的有内容的格"那一步,
         // 而那种层里所有格到正中的距离都一样, 于是永远挑到最靠前的那一格 ——
         // 表现就是从深层退回这一层时, 光标"回中"回成了左上角。
         if (Landable(p, mid)) return mid;
-        // 正中停不了(那一格被置灰了): 挑离正中最近、能停的那一格
-        // (按"棋盘距离"算, 一样近取靠前的)。
+        // 【2.4.18 起基本走不到】置灰格现在也能停, 上面那句 return 一定命中;
+        // 这段留着兜底(万一以后又给某一格加了"不许停"的限制)。
+        // 挑离正中最近、能停的那一格(按"棋盘距离"算, 一样近取靠前的)。
         // 距离按**摆法表里的行列**算, 不能拿 i/3、i%3 —— 合成一块的那些格
         // 根本不在"第 i 行第 i 列"上。
         int best = -1, bestD = int.MaxValue, bestM = int.MaxValue;
@@ -292,6 +391,8 @@ public static class SetNav
         int pages = PagesOf(p);
         if (p.Page >= pages) p.Page = pages - 1;
         if (p.Page < 0) p.Page = 0;
+        // 轮盘的 -1(中心空白圆)是合法落点, 别被 Landable 判掉又弹回第 0 格。
+        if (WheelMode && p.Sel == -1) return;
         if (!Landable(p, p.Sel)) p.Sel = FirstLandable(p);
     }
 
@@ -299,11 +400,12 @@ public static class SetNav
     public static SetCell Cell(string title, string note = "", Action act = null,
                                Func<SetPage> child = null, Func<string> tip = null,
                                Func<bool> on = null, Func<bool> off = null,
-                               Func<string> corner = null, Func<object> custom = null) =>
+                               Func<string> corner = null, Func<object> custom = null,
+                               Action longAct = null) =>
         new SetCell
         {
-            Title = title, Note = note, Corner = corner, Act = act, Child = child, Tip = tip,
-            Custom = custom,
+            Title = title, Note = note, Corner = corner, Act = act, LongAct = longAct,
+            Child = child, Tip = tip, Custom = custom,
             IsOn = on ?? (() => false), IsOff = off ?? (() => false),
         };
 

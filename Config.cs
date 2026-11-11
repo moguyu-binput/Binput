@@ -89,6 +89,8 @@ public static class Config
     const string SEG_SET = "[set]";
     const string SEG_USE = "[use]";
     const string SEG_QUICK = "[quick]";
+    /// <summary>明文备份里新增的一段: 双拼 9 颗键的自定义绑定(2.4.20)。</summary>
+    const string SEG_SPBINDS = "[spbinds]";
 
     /// <summary>
     /// 自家标记。写盘时先落这 4 个字节, 读的时候靠它确认"这是我们家的存档"。
@@ -401,6 +403,22 @@ public static class Config
 
     public static void SaveSwap15(bool on) { Put("swap15", on ? "1" : "0"); Flush(); }
 
+    // ---- 输入方案: 九键拼音 / 双拼 + 9 组自定义键位 ----
+    // 双拼默认全空(用户拍板「默认置空, 自定义后才能用」), 不做任何预置方案。
+
+    public static PinyinMode LoadPinyinMode() =>
+        Get("pinyinmode") == "sp" ? PinyinMode.Shuangpin : PinyinMode.T9;
+
+    public static void SavePinyinMode(PinyinMode m)
+    {
+        Put("pinyinmode", m == PinyinMode.Shuangpin ? "sp" : "t9");
+        Flush();
+    }
+
+    public static string[] LoadSpBinds() => Shuangpin.Decode(Get("spbinds"));
+
+    public static void SaveSpBinds(string[] b) { Put("spbinds", Shuangpin.Encode(b)); Flush(); }
+
     // ---- 自定义唤醒键 ----
     //
     // 存的是一条描述, 空 = 没自定义(用默认的 L3+R3):
@@ -557,6 +575,19 @@ public static class Config
         Flush();
     }
 
+    public static PadLayout LoadPadLayout()
+    {
+        Ensure();
+        int n = Num("padlayout", (int)PadLayout.Square);
+        return PadLayouts.Has((PadLayout)n) ? (PadLayout)n : PadLayout.Square;
+    }
+
+    public static void SavePadLayout(PadLayout l)
+    {
+        Put("padlayout", ((int)l).ToString(CultureInfo.InvariantCulture));
+        Flush();
+    }
+
     // ================= 输入习惯 =================
 
     /// <summary>习惯记多少条封顶。**没有上限的话它会一直长** —— 打过的每种切法
@@ -669,6 +700,12 @@ public static class Config
             if (quick != null)
                 for (int i = 0; i < quick.Count; i++)
                     if (quick[i] != null) AppendQuickLine(sb, i, quick[i]);
+            // 【2.4.20】双拼键位也跟着走。它本来就在加密存档的 [set] 段里(Get("spbinds")),
+            // 但导出文件是"换机器"用的, 只写习惯 + 快捷的话, 到了新机器上 9 颗键全空、
+            // 双拼直接打不出字。老备份没有这一段, 导入时跳过即可。
+            sb.Append('\n').Append(SEG_SPBINDS).Append('\n');
+            sb.Append("# 双拼 9 颗键各自绑的声母 / 韵母(用 | 分键、用 , 分项)\n");
+            sb.Append(Get("spbinds")).Append('\n');
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             return true;
         }
@@ -690,9 +727,11 @@ public static class Config
         {
             if (!File.Exists(path)) return false;
             string text = File.ReadAllText(path);
-            bool segmented = text.Contains(SEG_USE) || text.Contains(SEG_QUICK);
+            bool segmented = text.Contains(SEG_USE) || text.Contains(SEG_QUICK)
+                             || text.Contains(SEG_SPBINDS);
 
-            int seg = 0;                       // 0 = 习惯, 1 = 快捷
+            int seg = 0;                       // 0 = 习惯, 1 = 快捷, 2 = 双拼键位(单独读)
+            bool hasSp = false;
             var useLines = new StringBuilder();
             var quickLines = new StringBuilder();
             foreach (var line in text.Split('\n'))
@@ -700,11 +739,13 @@ public static class Config
                 var s = line.Trim('\r', ' ', '\t');
                 if (s.Equals(SEG_USE, StringComparison.OrdinalIgnoreCase)) { seg = 0; continue; }
                 if (s.Equals(SEG_QUICK, StringComparison.OrdinalIgnoreCase)) { seg = 1; continue; }
+                if (s.Equals(SEG_SPBINDS, StringComparison.OrdinalIgnoreCase)) { seg = 2; continue; }
                 if (s.Length == 0 || s[0] == '#') continue;
                 if (segmented)
                 {
                     if (seg == 0) useLines.Append(s).Append('\n');
-                    else quickLines.Append(s).Append('\n');
+                    else if (seg == 1) quickLines.Append(s).Append('\n');
+                    else hasSp = true;          // 键位内容由 ReadSpBindsFrom 单独取
                 }
                 else useLines.Append(s).Append('\n');
             }
@@ -728,9 +769,33 @@ public static class Config
             if (tq != null)
                 for (int i = 0; i < tq.Length; i++)
                     if (tq[i] != null) quick.Add((i + 1, tq[i].Kind, tq[i].Text));
-            return use.Count > 0 || quick.Count > 0;
+            return use.Count > 0 || quick.Count > 0 || hasSp;
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 从明文备份里单独取双拼键位那一行(老备份没有这一段就回空串)。
+    /// <para>没塞进 <see cref="ImportAll"/> 的返回值是故意的: 那段解析是"习惯 +
+    /// 快捷"两套老格式, 加第四个 out 会把 useprobe / App 好几个调用点全改一遍。
+    /// 备份文件就几 KB, 再读一次比改一串签名省事, 也让"读到了什么"一目了然。</para>
+    /// </summary>
+    public static string ReadSpBindsFrom(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            bool inSeg = false;
+            foreach (var line in File.ReadAllText(path).Split('\n'))
+            {
+                var s = line.Trim('\r', ' ', '\t');
+                if (s.Equals(SEG_SPBINDS, StringComparison.OrdinalIgnoreCase)) { inSeg = true; continue; }
+                if (s.Length > 0 && s[0] == '[') { inSeg = false; continue; }   // 下一段
+                if (inSeg && s.Length > 0 && s[0] != '#') return s;
+            }
+            return "";
+        }
+        catch { return ""; }
     }
 
     // ================= 头一次用: 从老目录搬一次 =================

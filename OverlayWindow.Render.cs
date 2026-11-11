@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -50,12 +50,22 @@ public partial class OverlayWindow
         // "按了没反应"。判据见 InputCore.SettingsAllowed。
         // 翻到背面那一瞬间 Settings 已经是 true 了, 所以这里把"正在设置里"
         // 也算作留着 —— 不然齿轮会在翻面动画开始前先"啪"地消失一下。
-        GearBtn.Visibility = (c.Settings || c.SettingsAllowed)
+        // 轮盘下不要齿轮: 圆盘外面留白是给页码点/标题沿弧用的, 右下角挂一颗
+        // 齿轮既不好看也没处放(设置仍可长按 Y / 托盘进)。
+        GearBtn.Visibility = (PadLayout != PadLayout.Wheel && (c.Settings || c.SettingsAllowed))
                              ? Visibility.Visible : Visibility.Collapsed;
+        // 背面右下角那个蓝色返回箭头同理: 轮盘下圆盘留白是给标题/页码点沿弧用的,
+        // 挂一颗箭头既违和也没处放。只去图标 —— 按 B / 点中心圆 / 托盘照样能返回。
+        // 和齿轮一样每帧刷(Render 是唯一权威), 别只设一次。
+        BackBtn.Visibility = PadLayout == PadLayout.Wheel
+            ? Visibility.Collapsed : Visibility.Visible;
 
         // 设置页的"悬停说明": 光标(或鼠标)在一行上停够了就浮出来。
         // 放在最前面每帧问一次 —— 背面翻走时它会自己收掉。
         TickSetTip();
+        // 双拼自定义深层中心那颗「长按清除」: 按住 A 半秒才动手(见 TickSpClear)。
+        // 每帧问一次, 松手 / 换页 / 离开设置都会自己把计时归零。
+        TickSpClear(c);
 
         // 设置页里按 A 的那一下: 光标那一格跟着缩下去, 松手弹回。
         // 和键盘上"按 A 那颗键缩一下"是同一个 FxKit.ScalePress, 不然按设置和按键盘
@@ -89,6 +99,8 @@ public partial class OverlayWindow
 
         bool gridMode = c.Focus == FocusZone.CandGrid;
         bool en = c.Layout == Layout.EN26;
+        // 轮盘下: 九键是圆盘, 全键盘要把圆盘左右撑开成胶囊。只在换屏那一帧刷。
+        if (_wheelEn != en) { _wheelEn = en; SyncDisk(); }
         // 符号面板(右摇轮盘"更多"唤出来的那一整页)开着吗。
         // 提到这儿是因为下面"九键 / 全键盘谁露脸"要用它: 那一页铺满整个键盘区,
         // 底下那套九键得**整层收掉** —— 符号面板 2.1.1 起不再垫底板(见 XAML 里
@@ -104,7 +116,12 @@ public partial class OverlayWindow
         // 只有从全键盘进设置才看得见(从九键进两边都是 360)。
         // 翻面那一场收窄动画(Flip -> TweenWidth 640->360)自己会把宽度顺过去,
         // 这里只要别再拽回去就行; 从设置回全键盘时 Flipped 已经是 false, 照旧撑开。
-        double kw = (en && !Flipped) ? KEY26_BOX_W : KEY9_BOX, kh = KEY9_BOX;
+        // 轮盘 + 全键盘时内容区要宽出两头半圆(各 = 圆半径): 中间那段直边
+        // 正好留给 640 宽的 26 键, 两头半圆空着 —— 键就不会伸到弧线外面。
+        double kw = (en && !Flipped)
+            ? (PadLayout == PadLayout.Wheel ? KEY9_BOX + KEY26_BOX_W : KEY26_BOX_W)
+            : KEY9_BOX;
+        double kh = KEY9_BOX;
         // **"左右扩张"动画演的过程中, 这一整组宽度归动画管** —— mid() 一换布局,
         // Render 这一帧就会把宽度直接拽到目标值, 动画等于白演。
         if (!_expanding)
@@ -162,7 +179,12 @@ public partial class OverlayWindow
         // 扩张的那一下看见的就不是即将撑开的那一套键。
         if (!_expanding && !_keyKeep)
         {
-            Grid9.Visibility = (en || _qkOn || punctGrid) ? Visibility.Collapsed : Visibility.Visible;
+            // 候选网格一铺满键盘区, 底下那套九键(方块键 + 轮盘扇环)就必须整层收掉。
+            // 以前只认 punctGrid(符号页), 于是"全部拼音候选"在圆内铺开时九键
+            // 还在背面画着, 两层字叠在一起混成一团。
+            // 判据和上面 CandPanel 完全一致, 免得某个 QuickMode 下两层一起收掉变空白。
+            Grid9.Visibility = (en || _qkOn || (gridMode && !c.QuickMode))
+                ? Visibility.Collapsed : Visibility.Visible;
             Grid26.Visibility = en ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -259,7 +281,7 @@ public partial class OverlayWindow
 
         // 这一帧"该浮起来的那颗键"。几段里至多有一段会选中一颗, 谁选中谁说了算。
         string fxId = "";
-        Border fxB = null;
+        FrameworkElement fxB = null;   // 轮盘下是 WheelKey(扇环), 方阵下是方块键
         double fxS = FxKit.ScalePop;
 
         // 这一帧"确认键(A)"是不是正按着。按着的时候光标那一项会缩一下(见 FxSet)。
@@ -278,7 +300,10 @@ public partial class OverlayWindow
             // SetFace9"要不要演一场"; 现在"这一屏是什么"由 ScreenId 在**本帧
             // 第一行**就认过了, 这里只管照着 _screenNow 把字写上去。
             // 顺便把优先级摆在明面上: punct(标点) > num(数字) > sliding(滑行)。
+            // 双拼九键首页改为多行显示「自己绑的声母/韵母」(见 Shuangpin.KeyLines),
+            // 不再显示数字; 数字层 / 标点层是临时翻面, 照旧显示原来的内容。
             bool fPunct = punct, fNum = !punct && num;
+            bool spKey = InputCore.SpOn && !fPunct && !fNum;
             // 正在画的这一道: 笔尖此刻压在九宫格的哪一格(0 = 摇杆还在中间死区,
             // -1 = 没在滑)。滑行时九宫格的"主角"只认它, 不认 Key9 —— 原来那颗
             // 光标键要是还亮着, 两颗同时亮就分不清哪个才是笔的位置。
@@ -294,7 +319,7 @@ public partial class OverlayWindow
                 // "1/5 互换"开着时, 左上角和正中间那两颗的字母对调。
                 // **一按 LB 进滑行就立刻还原** —— 滑行靠的是摇杆方位(左上恒为 JKL),
                 // 那时候再跟着设置漂, 你边滑还得边想"这会儿左上角是啥", 没法用。
-                bool swap = c.Swap15 && !sliding;
+                bool swap = c.Swap15 && !sliding && !InputCore.SpOn;
                 string sub = Key9Sub[swap && (i == 1 || i == 5) ? 6 - i : i];
                 string sym = fPunct ? InputCore.PunctSymbols[i - 1] : "";
                 // 数字层 -> 只显示数字; 普通九键 -> 按开关决定"数字+字母"还是"只有字母"
@@ -315,6 +340,12 @@ public partial class OverlayWindow
                 _key9Sub[i].FontSize = only ? (VisualLen(sub) >= 4 ? KEY9_BIG4 : KEY9_BIG) : 11;
                 // 只有一行的时候那 2px 的上间距就是纯粹的偏心, 去掉
                 _key9Sub[i].Margin = only ? new Thickness(0) : new Thickness(0, 2, 0, 0);
+                // 【可爱粉的果冻高光别压在双拼键面上】那层白色渐变原本是给
+                // "数字 + 字母"两行大字当高光的; 双拼键面是一整摞小字, 垫在背后
+                // 就成了一块洗白的底, 字反而糊。双拼时收掉, 别的面照主题原样。
+                bool glossOn = !spKey && SkinOn && SkinMode == 1 && SkinTex.Available
+                               && PadLayout == PadLayout.Square;
+                if (_key9Gloss[i] != null) _key9Gloss[i].Opacity = glossOn ? 1 : 0;
                 bool on = c.Focus == FocusZone.Keyboard && c.Key9 == i;
                 bool here = sled == i;
                 // 标点层里高亮只跟右摇杆走 —— 左摇杆那颗光标这时候让给它,
@@ -323,13 +354,40 @@ public partial class OverlayWindow
                 // 笔真的落在某一格上时, 高亮跟着笔走; 它还停在正中间(sled == 0)
                 // 就维持原样, 免得九颗键一起失焦, 看着像是卡住了。
                 if (sled > 0) on = here;
+                // 【双拼键面】两行(数字/字母)那摞整层收起, 亮起多行绑定内容。
+                // 都在 _key9Wrap 里(WheelKey 搬的也是这一整块), 方阵轮盘都生效。
+                var mainStack = (FrameworkElement)_key9Num[i].Parent;
+                var spStack = (FrameworkElement)_key9SpLines[i][0].Parent;
+                if (spKey)
+                {
+                    // 方阵给满六行铺满整颗键; 轮盘按这一瓣的方位给行数 / 行宽
+                    // (上下瓣竖长、左右瓣横宽、斜瓣和中心圆更收), 见 KeyFaceSpec。
+                    var spec = Shuangpin.KeyFaceSpec(PadLayout == PadLayout.Wheel, i);
+                    var lines = Shuangpin.KeyLines(InputCore.SpBinds, i, spec.rows, spec.cap);
+                    // 空行收起, 剩下的文字块自然居中: 内容少就一小块在正中,
+                    // 多起来自己往上下(行数)左右(行宽)扩, 字号一个数都不改。
+                    for (int r = 0; r < _key9SpLines[i].Length; r++)
+                    {
+                        string s = r < lines.Length ? lines[r] : "";
+                        var t = _key9SpLines[i][r];
+                        t.Text = s;
+                        t.Visibility = s.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                    mainStack.Visibility = Visibility.Collapsed;
+                    spStack.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    mainStack.Visibility = Visibility.Visible;
+                    spStack.Visibility = Visibility.Collapsed;
+                }
                 Paint(_key9[i], on, only ? _key9Sub[i] : _key9Num[i], only ? null : _key9Sub[i]);
                 // 滑行时: 除了笔尖那颗, 其余一并压暗。九颗键长得一模一样,
                 // 光让一颗变大在余光里还是不够跳, 旁边沉下去它才真站出来。
                 // (以前这里还兼管"动态效果关着时按下去变暗"那一手 —— 那个开关
                 //  早就撤了、恒开着, 那条永远走不到的路一并删掉。)
-                _key9[i].Opacity = sled > 0 && !here ? SLIDE_DIM : 1;
-                if (on) { fxId = "9:" + i; fxB = _key9[i]; fxS = FxKit.ScaleTile; }
+                FxTarget(i).Opacity = sled > 0 && !here ? SLIDE_DIM : 1;
+                if (on) { fxId = "9:" + i; fxB = FxTarget(i); fxS = FxKit.ScaleTile; }
                 // 滑行时浮起来的换成笔尖那颗, 并且**每确定一个键就重跳一次**:
                 // id 里捎上"已经记下几个", Seq 一变长 id 就跟着变, FxSet 认出是
                 // 新的就会重跑弹起动画。同一格连发(打 66 / 777)也是一下一跳,
@@ -337,7 +395,7 @@ public partial class OverlayWindow
                 if (here)
                 {
                     fxId = "slide:" + i + ":" + c.Slide.Seq.Length;
-                    fxB = _key9[i];
+                    fxB = FxTarget(i);
                     fxS = FxKit.ScaleSlide;
                 }
             }
@@ -418,6 +476,31 @@ public partial class OverlayWindow
 
         if (gridMode)
         {
+            // 轮盘 + 标点页: 25 格改按"中心 1 + 内圈 8 + 外圈 16"三层极坐标摆。
+            // GridCand 是 SlotPanel(继承 UniformGrid), Wheel=false 时方阵行为一模一样。
+            bool wheelGrid = PadLayout == PadLayout.Wheel && punctGrid;
+            GridCand.Wheel = wheelGrid;
+            GridCand.Margin = wheelGrid ? new Thickness(0)
+                : (PadLayout == PadLayout.Wheel ? new Thickness(54) : new Thickness(8));
+            if (wheelGrid != _gridWheelOn)
+            {
+                _gridWheelOn = wheelGrid;
+                var wg = SlotPanel.GeomOf(KEY9_BOX, KEY9_BOX);
+                for (int i = 0; i < _grid.Length; i++)
+                {
+                    var b = _grid[i]; var wk = _gridWheel[i];
+                    if (wheelGrid)
+                    {
+                        wk.TakeText(b.Child as FrameworkElement);
+                        wk.Apply(wg.Size, wg);
+                    }
+                    else
+                    {
+                        var e = wk.GiveText();
+                        if (e != null) b.Child = e;
+                    }
+                }
+            }
             var items = c.GridItems();
             // 装拼音时 5 列(每格 72px)放不下整串, 换成 3 列。
             // **行数也必须钉死**(拼音 / 符号一律 5 行): 以前不设行数, 40 格排 3 列
@@ -434,7 +517,10 @@ public partial class OverlayWindow
                 // 空的格子照"没内容"处理, 但位置照旧占着(否则格子会被拉大变形)。
                 bool has = i < items.Count && items[i].Length > 0;
                 // Hidden 而不是 Collapsed: 空的也要占格子, 否则格子会被拉大变形
-                _grid[i].Visibility = has ? Visibility.Visible : Visibility.Hidden;
+                _grid[i].Visibility = wheelGrid ? Visibility.Collapsed
+                    : (has ? Visibility.Visible : Visibility.Hidden);
+                if (_gridWheel[i] != null)
+                    _gridWheel[i].Visibility = (wheelGrid && has) ? Visibility.Visible : Visibility.Collapsed;
                 if (!has) continue;
                 _gridText[i].Text = items[i];
                 // 【正中间那格是"标签格"】它装的是分类名(见 InputCore.GridCenter),
@@ -449,8 +535,10 @@ public partial class OverlayWindow
                 if (label) f = 14;
                 if (_gridText[i].FontSize != f) _gridText[i].FontSize = f;
                 bool on = c.GridIdx == i;
-                Paint(_grid[i], on, _gridText[i], null, label);
-                if (on) { fxId = "g:" + i; fxB = _grid[i]; fxS = FxKit.ScaleTile; }
+                // 中心「类型」格不可选: 别刷成选中蓝(那看着像能按), 走普通底色。
+                Paint(_grid[i], on && !label, _gridText[i], null, false);
+                if (wheelGrid) SyncGridWheel(i, _grid[i]);
+                if (on) { fxId = "g:" + i; fxB = wheelGrid ? (FrameworkElement)_gridWheel[i] : _grid[i]; fxS = FxKit.ScaleTile; }
             }
         }
 
@@ -577,6 +665,38 @@ public partial class OverlayWindow
         return fit;
     }
 
+    /// <summary>标点页: 把 Paint 定好的底色 / 描边抄到那一块扇环上。</summary>
+    void SyncGridWheel(int i, Border b)
+    {
+        var wk = _gridWheel[i];
+        if (wk == null) return;
+        var fill = b.Background;
+        wk.ShapeFill = fill == null || ReferenceEquals(fill, Brushes.Transparent) ? Normal : fill;
+        wk.ShapeStroke = b.BorderBrush;
+        wk.ShapeStrokeThickness = b.BorderThickness.Left;
+    }
+
+    /// <summary>
+    /// 这一帧"该浮起来 / 该压暗"的是哪一个元素。轮盘下是扇环键, 方阵下是方块键。
+    /// <para>不这么做的话, 动效会作用在已经收起来的方块键上 —— 等于动了空气。</para>
+    /// </summary>
+    FrameworkElement FxTarget(int i) =>
+        PadLayout == PadLayout.Wheel ? _wheelKey[i] : _key9[i];
+
+    /// <summary>
+    /// 把 Paint 刚定下来的底色 / 描边抄到扇环上。抄的是**同一个笔刷对象**,
+    /// 不新建、不缓存 —— 选中换色、换皮肤、换主题全都照旧生效。
+    /// </summary>
+    void SyncWheel(int slot, Border b)
+    {
+        var wk = _wheelKey[slot];
+        if (wk == null) return;
+        var fill = b.Background;
+        wk.ShapeFill = fill == null || ReferenceEquals(fill, Brushes.Transparent) ? Normal : fill;
+        wk.ShapeStroke = b.BorderBrush;
+        wk.ShapeStrokeThickness = b.BorderThickness.Left;
+    }
+
     void Paint(Border b, bool on, TextBlock main, TextBlock sub, bool lit = false)
     {
         // 浮字下"粘住的修饰键"不能变白字(ActiveEdge 是白, 在透明底上会消失), 跟选中一样用蓝
@@ -597,7 +717,13 @@ public partial class OverlayWindow
         // 那几支渐变笔刷, 圆角由 Border 自己裁 —— 于是方块 / 圆形两种按键风格都能直接
         // 套上, 不用像可爱粉那样在圆形下让位。可爱粉那套 key_*/petal_* 贴图虽然也在
         // skin\ 里, 清新下整套跳过(下面的门加一道 SkinMode == 1)。
-        bool texDropped = _keyShape == KeyShape.Round && _skins.ContainsKey(b);
+        // 【异形贴图只留 9 键首页】花瓣 / 三段式胶囊都是**方图**铺在键底上的。
+        // 铺到 26 键、候选行、更多标点(尤其轮盘下那些扇环格)上, 就是"方块外面套个扇环",
+        // 全都糊在一起。用户拍板: 不管方块 / 圆形按键风格、方阵 / 轮盘布局,
+        // 只有九键首页那 9 颗打了 Petal 标记的花瓣键才贴异形图, 其余一律退回纯色。
+        int slot = PadLayout == PadLayout.Wheel ? Array.IndexOf(_key9, b) : -1;
+        bool wheelKey = slot >= 1;
+        bool texDropped = wheelKey || !(bool)b.GetValue(PetalProperty);
         if (SkinOn && SkinMode == 1 && SkinTex.Available && !texDropped)
         {
             // 浮字: "键"这个概念直接消失, 只留字符
@@ -637,6 +763,8 @@ public partial class OverlayWindow
         b.BorderBrush = on ? ActiveEdge : lit ? LitEdge : DimEdge;
         // 贴纸风的边要粗一点才像糖果壳(细边在浅底上等于看不见)
         b.BorderThickness = new Thickness(SkinOn ? (on || lit ? 2.5 : 1.6) : (on || lit ? 1.5 : 1));
+        // 轮盘: 方块键是收着的, 真正的颜色得落在那一瓣扇环上。
+        if (wheelKey) SyncWheel(slot, b);
     }
 
     // ---------- 动态效果: 焦点那颗键"浮起来" ----------
